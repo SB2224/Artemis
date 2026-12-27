@@ -1,7 +1,8 @@
 from playwright.async_api import Page
 
 
-async def process_greenhouse(page: Page):
+async def process_greenhouse(page: Page, profile: dict):
+    print("Greenhouse received the personal profile.")
     print("\nGreenhouse automation module activated.")
     print(f"Processing Greenhouse application: {page.url}")
 

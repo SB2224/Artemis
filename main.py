@@ -2,8 +2,10 @@ import asyncio
 from playwright.async_api import async_playwright
 from automation.platform_detector import detect_platform
 from automation.platforms.greenhouse import process_greenhouse
+from config.profile_manager import load_profile
 
-async def process_application(url):
+
+async def process_application(url, profile):
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(headless=False)
 
@@ -21,7 +23,7 @@ async def process_application(url):
             print(f"Final URL: {page.url}")
             print(f"Detected platform: {platform}")
             if platform == "greenhouse":
-                await process_greenhouse(page)
+                await process_greenhouse(page, profile)
             else:
                 print("No automation module available for this platform.")
 
@@ -39,7 +41,10 @@ async def main():
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
 
-    await process_application(url)
+    profile = load_profile()
+    print("Personal profile loaded successfully.")
+
+    await process_application(url, profile)
 
 
 if __name__ == "__main__":
