@@ -28,6 +28,7 @@ async def process_application(url, profile):
                 print("No automation module available for this platform.")
 
         finally:
+            await asyncio.to_thread(input, "\nPress Enter to close the browser...")
             await browser.close()
 
 

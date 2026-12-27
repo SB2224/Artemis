@@ -1,61 +1,139 @@
-from playwright.async_api import Page
+import re
+from pathlib import Path
+
+from playwright.async_api import (
+    Page,
+    TimeoutError as PlaywrightTimeoutError,
+)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-async def process_greenhouse(page: Page, profile: dict):
-    print("Greenhouse received the personal profile.")
-    print("\nGreenhouse automation module activated.")
-    print(f"Processing Greenhouse application: {page.url}")
+# --------------------------------------------------
+# Helper Functions
+# --------------------------------------------------
 
-    fields = page.locator('input:not([aria-hidden="true"]), select, textarea')
 
-    field_count = await fields.count()
+def normalize(text):
+    return re.sub(r"\s+", " ", str(text or "")).strip().rstrip("*").strip().lower()
 
-    print(f"\nFound {field_count} form elements:\n")
 
-    for index in range(field_count):
+def get_answer(value):
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+
+    if value is None:
+        return None
+
+    value = str(value).strip()
+
+    return value if value else None
+
+
+def format_phone(phone, country):
+    phone = str(phone or "").strip()
+    country = normalize(country)
+
+    digits = re.sub(r"\D", "", phone)
+
+    if country in ("canada", "united states"):
+        if len(digits) == 11 and digits.startswith("1"):
+            return digits[1:]
+
+    return phone
+
+
+def phone_matches(actual, expected):
+    actual_digits = re.sub(r"\D", "", actual)
+    expected_digits = re.sub(r"\D", "", expected)
+
+    return actual_digits == expected_digits
+
+
+def find_answer(field_id, label, profile):
+    personal = profile.get("personal_information", {})
+    links = profile.get("professional_links", {})
+    answers = profile.get("application_answers", {})
+
+    field_mapping = {
+        "first_name": personal.get("first_name"),
+        "last_name": personal.get("last_name"),
+        "preferred_name": personal.get("preferred_name"),
+        "email": personal.get("email"),
+        "phone": format_phone(
+            personal.get("phone"),
+            personal.get("country"),
+        ),
+        "country": personal.get("country"),
+        "candidate-location": personal.get("city"),
+    }
+
+    if field_id in field_mapping:
+        return get_answer(field_mapping[field_id])
+
+    normalized_label = normalize(label)
+
+    if "linkedin profile" in normalized_label:
+        return get_answer(links.get("linkedin"))
+
+    if normalized_label == "website":
+        return get_answer(links.get("website"))
+
+    for question, answer in answers.items():
+        if normalize(question) == normalized_label:
+            return get_answer(answer)
+
+    return None
+
+
+# --------------------------------------------------
+# Form Inspection
+# --------------------------------------------------
+
+
+async def inspect_fields(page):
+    fields = page.locator(
+        'input:not([aria-hidden="true"]):not([id^="iti-"]), ' "select, textarea"
+    )
+
+    results = []
+
+    count = await fields.count()
+
+    for index in range(count):
         field = fields.nth(index)
 
         details = await field.evaluate("""
-            (element) => {
-                const tag = element.tagName.toLowerCase();
-
+            element => {
                 const id = element.id || null;
-                const name = element.name || null;
+                const tag = element.tagName.toLowerCase();
                 const role = element.getAttribute("role");
 
-                const type =
-                    role === "combobox"
-                        ? "dropdown"
-                        : element.type || null;
-
-                // Find associated label
                 let label = null;
 
-                if (element.labels && element.labels.length > 0) {
+                if (element.labels && element.labels.length) {
                     label = element.labels[0].innerText.trim();
                 }
 
                 if (!label && id) {
-                    const associatedLabel = document.querySelector(
+                    const labelElement = document.querySelector(
                         `label[for="${CSS.escape(id)}"]`
                     );
 
-                    if (associatedLabel) {
-                        label = associatedLabel.innerText.trim();
+                    if (labelElement) {
+                        label = labelElement.innerText.trim();
                     }
                 }
 
-                // Check accessibility attributes
                 if (!label) {
                     label = element.getAttribute("aria-label");
                 }
 
-                // Check placeholder
-                if (!label) {
-                    label = element.getAttribute("placeholder");
-                }
+                const type =
+                    role === "combobox"
+                        ? "dropdown"
+                        : element.type || tag;
 
-                // Check visibility
                 const style = window.getComputedStyle(element);
 
                 const visible =
@@ -63,95 +141,469 @@ async def process_greenhouse(page: Page, profile: dict):
                     style.visibility !== "hidden" &&
                     element.getClientRects().length > 0;
 
-                // Check required status
                 const required =
                     element.required ||
                     element.getAttribute("aria-required") === "true";
 
-                // Retrieve dropdown options
-                let options = [];
-
-                if (tag === "select") {
-                    options = Array.from(element.options).map(option => ({
-                        value: option.value,
-                        text: option.text.trim()
-                    }));
-                }
-
                 return {
+                    id,
+                    label,
                     tag,
                     type,
-                    id,
-                    name,
-                    label,
-                    required,
                     visible,
-                    options
+                    required
                 };
+            }
+            """)
+
+        if details["id"] and details["visible"]:
+            results.append(details)
+
+    return results
+
+
+# --------------------------------------------------
+# Text Fields
+# --------------------------------------------------
+
+
+async def fill_text(page, field_id, value):
+    field = page.locator(f'[id="{field_id}"]')
+
+    await field.fill(value)
+
+    actual = await field.input_value()
+
+    if field_id == "phone":
+        return phone_matches(actual, value)
+
+    return normalize(actual) == normalize(value)
+
+
+# --------------------------------------------------
+# Dropdown Fields
+# --------------------------------------------------
+
+
+async def get_selected_dropdown_value(field):
+    return await field.evaluate("""
+        element => {
+            const container = element.closest(".select-shell");
+
+            if (!container) return null;
+
+            const selected = container.querySelector(
+                '[class*="singleValue"], [class*="multiValue"]'
+            );
+
+            return selected
+                ? selected.textContent.trim()
+                : null;
+        }
+        """)
+
+
+async def fill_dropdown(page, field_id, value):
+    field = page.locator(f'[id="{field_id}"]')
+
+    await field.click()
+
+    options = page.get_by_role("option")
+
+    if await options.count() == 0:
+        await field.press("Escape")
+        return None
+
+    pattern = re.compile(
+        rf"^{re.escape(value)}(?:\s+\+\d+)?$",
+        re.IGNORECASE,
+    )
+
+    matching = options.filter(has_text=pattern)
+
+    if await matching.count() != 1:
+        await field.press("Escape")
+        return False
+
+    await matching.click()
+
+    if field_id == "country":
+        selected = await field.evaluate("""
+            element => {
+                const container = element.closest(".iti");
+
+                if (!container) return null;
+
+                const button = container.querySelector(
+                    ".iti__selected-country"
+                );
+
+                if (!button) return null;
+
+                return (
+                    button.getAttribute("title") ||
+                    button.getAttribute("aria-label") ||
+                    button.textContent
+                );
             }
         """)
 
-        print(f"Field {index + 1}:")
-        print(f"  Label: {details['label']}")
-        print(f"  Tag: {details['tag']}")
-        print(f"  Type: {details['type']}")
-        print(f"  Name: {details['name']}")
-        print(f"  ID: {details['id']}")
-        print(f"  Required: {details['required']}")
-        print(f"  Visible: {details['visible']}")
+        if selected:
+            selected_normalized = normalize(selected)
+            expected_normalized = normalize(value)
 
-        if details["type"] == "dropdown" and details["visible"]:
-            field_id = details["id"]
+            return (
+                re.search(
+                    rf"\b{re.escape(expected_normalized)}\b",
+                    selected_normalized,
+                )
+                is not None
+            )
 
-            if field_id:
-                await field.click()
+        print(f"  Country selected, but verification could not read its value")
+        return False
 
-                options = page.get_by_role("option")
-                option_count = await options.count()
-                if option_count == 0:
-                    details["type"] = "text_or_searchable_dropdown"
-                    print("  Classification: text_or_searchable_dropdown")
+    selected = await get_selected_dropdown_value(field)
 
-                print(f"  Dropdown options ({option_count}):")
+    if selected is None:
+        return False
 
-                for option_index in range(option_count):
-                    option = options.nth(option_index)
-                    option_text = await option.inner_text()
+    selected_normalized = normalize(selected)
+    expected_normalized = normalize(value)
 
-                    print(f"    - {option_text}")
+    return selected_normalized == expected_normalized or selected_normalized.startswith(
+        expected_normalized + " +"
+    )
 
-                await field.press("Escape")
 
-        elif details["options"]:
-            print("  Options:")
+# --------------------------------------------------
+# Searchable Fields
+# --------------------------------------------------
 
-            for option in details["options"]:
-                print(f"    - {option['text']} ({option['value']})")
 
-        print()
-        if details["id"] is None:
-            diagnostic = await field.evaluate("""
-                (element) => {
-                    const parent = element.parentElement;
+async def fill_searchable_field(page, field_id, value, country=None):
+    field = page.locator(f'[id="{field_id}"]')
 
-                    return {
-                        outerHTML: element.outerHTML,
-                        parentHTML: parent ? parent.outerHTML.slice(0, 2000) : null,
-                        role: element.getAttribute("role"),
-                        ariaExpanded: element.getAttribute("aria-expanded"),
-                        ariaControls: element.getAttribute("aria-controls"),
-                        ariaAutocomplete: element.getAttribute("aria-autocomplete"),
-                        parentRole: parent ? parent.getAttribute("role") : null
-                    };
+    await field.click()
+    await field.fill(value)
+
+    # Wait for suggestions to appear after typing.
+    options = page.get_by_role("option")
+
+    try:
+        await options.first.wait_for(
+            state="visible",
+            timeout=5000,
+        )
+    except PlaywrightTimeoutError:
+        print(f"  No suggestions appeared: {field_id}")
+        return False
+
+    # Find options containing the requested city.
+    city_pattern = re.compile(
+        rf"\b{re.escape(value)}\b",
+        re.IGNORECASE,
+    )
+
+    matching = options.filter(has_text=city_pattern)
+
+    # If multiple cities match, narrow by country.
+    if await matching.count() > 1 and country:
+        matching = matching.filter(
+            has_text=re.compile(
+                re.escape(country),
+                re.IGNORECASE,
+            )
+        )
+
+    if await matching.count() != 1:
+        print(f"  Could not identify a unique location: {value}")
+        return False
+
+    # Select the actual suggestion.
+    await matching.click()
+
+    # Verify that the selection persists.
+    await page.locator("body").click()
+
+    actual = await field.input_value()
+
+    if normalize(actual) == normalize(value):
+        return True
+
+    selected = await get_selected_dropdown_value(field)
+
+    return selected is not None and normalize(value) in normalize(selected)
+
+
+# --------------------------------------------------
+# Document Uploads
+# --------------------------------------------------
+
+
+async def upload_document(page, field_id, path_value):
+    if not path_value:
+        return False
+
+    path = Path(path_value)
+
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+
+    if not path.is_file():
+        print(f"  Document not found: {field_id}")
+        return False
+
+    field = page.locator(f'[id="{field_id}"]')
+
+    if await field.count() != 1:
+        return False
+
+    try:
+        await field.set_input_files(
+            str(path),
+            timeout=3000,
+        )
+
+    except PlaywrightTimeoutError:
+        print(f"  Upload action timed out: {field_id}")
+
+    return None
+
+
+async def verify_documents(page, profile, results):
+    print("\nFinal Document Verification")
+    print("---------------------------")
+
+    for field_id in ("resume", "cover_letter"):
+        path_value = profile.get("documents", {}).get(field_id)
+
+        if not path_value:
+            continue
+
+        path = Path(path_value)
+
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+
+        field = page.locator(f'[id="{field_id}"]')
+
+        if await field.count() != 1:
+            results[field_id] = "NEEDS ATTENTION"
+            print(f"{field_id}: FAIL - Field not found")
+            continue
+
+        uploaded_name = await field.evaluate("""
+            element => {
+                if (!element.files || !element.files.length) {
+                    return null;
                 }
-            """)
 
-            print("  DROPDOWN DIAGNOSTIC:")
-            print(f"    Role: {diagnostic['role']}")
-            print(f"    ARIA Expanded: {diagnostic['ariaExpanded']}")
-            print(f"    ARIA Controls: {diagnostic['ariaControls']}")
-            print(f"    ARIA Autocomplete: {diagnostic['ariaAutocomplete']}")
-            print(f"    Parent Role: {diagnostic['parentRole']}")
-            print(f"    HTML: {diagnostic['outerHTML']}")
-            print(f"    Parent HTML: {diagnostic['parentHTML']}")
-            print()
+                return element.files[0].name;
+            }
+        """)
+
+        if uploaded_name == path.name:
+            results[field_id] = "FILLED"
+            print(f"{field_id}: PASS")
+        else:
+            results[field_id] = "NEEDS ATTENTION"
+            print(f"{field_id}: FAIL")
+
+
+# --------------------------------------------------
+# Final Verification
+# --------------------------------------------------
+
+
+async def verify_fields(page, profile, results):
+    print("\nFinal Field Verification")
+    print("------------------------")
+
+    verification_fields = [
+        "first_name",
+        "last_name",
+        "preferred_name",
+        "email",
+        "phone",
+        "candidate-location",
+        "question_71801803",
+        "question_71801804",
+    ]
+
+    for field_id in verification_fields:
+        field = page.locator(f'[id="{field_id}"]')
+
+        if await field.count() != 1:
+            continue
+
+        expected = find_answer(
+            field_id,
+            field_id,
+            profile,
+        )
+
+        if expected is None:
+            continue
+
+        actual = await field.input_value()
+
+        if field_id == "phone":
+            matches = phone_matches(actual, expected)
+
+        else:
+            matches = normalize(actual) == normalize(expected)
+
+            if not matches and field_id == "candidate-location":
+                selected = await get_selected_dropdown_value(field)
+
+                matches = (
+                    selected is not None
+                    and re.search(
+                        rf"\b{re.escape(normalize(expected))}\b",
+                        normalize(selected),
+                    )
+                    is not None
+                )
+
+        if matches:
+            print(f"{field_id}: PASS")
+
+        else:
+            print(f"{field_id}: FAIL")
+            results[field_id] = "NEEDS ATTENTION"
+
+
+# --------------------------------------------------
+# Main Greenhouse Automation
+# --------------------------------------------------
+
+
+async def process_greenhouse(page: Page, profile: dict):
+    print("\nGreenhouse automation module activated.")
+    print(f"Processing Greenhouse application: {page.url}")
+
+    fields = await inspect_fields(page)
+
+    print(f"\nFound {len(fields)} visible application fields.")
+
+    results = {}
+
+    for details in fields:
+        field_id = details["id"]
+        label = details["label"] or field_id
+        field_type = details["type"]
+
+        print(f"\nProcessing: {label}")
+
+        try:
+            if field_type == "file":
+                document_key = (
+                    "resume"
+                    if field_id == "resume"
+                    else "cover_letter" if field_id == "cover_letter" else None
+                )
+
+                if document_key is None:
+                    results[field_id] = "NEEDS ATTENTION"
+                    continue
+
+                path = profile.get("documents", {}).get(document_key)
+
+                success = await upload_document(
+                    page,
+                    field_id,
+                    path,
+                )
+
+            else:
+                value = find_answer(
+                    field_id,
+                    label,
+                    profile,
+                )
+
+                if value is None:
+                    results[field_id] = (
+                        "NEEDS ATTENTION" if details["required"] else "SKIPPED"
+                    )
+
+                    print(f"  {results[field_id]}: No stored answer")
+
+                    continue
+
+                if field_type == "dropdown":
+                    success = await fill_dropdown(
+                        page,
+                        field_id,
+                        value,
+                    )
+
+                    if success is None:
+                        success = await fill_searchable_field(
+                            page,
+                            field_id,
+                            value,
+                            profile.get("personal_information", {}).get("country"),
+                        )
+
+                elif field_type in (
+                    "text",
+                    "email",
+                    "tel",
+                    "textarea",
+                ):
+                    success = await fill_text(
+                        page,
+                        field_id,
+                        value,
+                    )
+
+                else:
+                    results[field_id] = "NEEDS ATTENTION"
+                    print("  Unsupported field type")
+                    continue
+
+            if success is None:
+                results[field_id] = (
+                    "NEEDS ATTENTION" if details["required"] else "SKIPPED"
+                )
+
+            elif success:
+                results[field_id] = "FILLED"
+
+            else:
+                results[field_id] = "NEEDS ATTENTION"
+
+            print(f"  Result: {results[field_id]}")
+
+        except PlaywrightTimeoutError:
+            results[field_id] = "NEEDS ATTENTION"
+            print("  Result: Timed out")
+
+        except Exception as error:
+            results[field_id] = "NEEDS ATTENTION"
+            print(f"  Result: {type(error).__name__}")
+
+    # Verify after all interactions are finished.
+    await verify_fields(
+        page,
+        profile,
+        results,
+    )
+
+    await verify_documents(
+        page,
+        profile,
+        results,
+    )
+
+    print("\nGreenhouse Form Completion Report")
+    print("--------------------------------")
+
+    for field_id, status in results.items():
+        print(f"{field_id}: {status}")
+
+    print("\nApplication has NOT been submitted.")
+
+    return results
