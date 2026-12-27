@@ -1,0 +1,419 @@
+Project Brief: Automated Job Application Assistant
+1. Project Objective
+
+Develop a free, locally running job application automation program that minimizes the user's involvement in submitting job applications.
+
+The user will manually identify relevant job opportunities and provide a list of application URLs. The program will independently process these URLs, recognize supported application platforms, complete application forms, upload documents, submit applications, and track results.
+
+The ultimate goal is for the user to provide a list of links, click Start, and leave the program running without supervision.
+
+The program should only require user intervention when it encounters an issue it cannot resolve.
+
+Two primary development priorities:
+
+Minimize manual user involvement.
+Deliver usable functionality as quickly as possible.
+2. Intended Workflow
+Step 1: User Provides Job Links
+
+The user manually searches for jobs through websites such as:
+
+Indeed
+Workopolis
+Jobs.ca
+Individual company career pages
+
+The user provides a list of URLs, preferably linking directly to employer application pages.
+
+Job discovery and scraping are not required. The user is comfortable performing this part manually.
+
+Step 2: Process Application Queue
+
+The program processes the provided URLs sequentially.
+
+For each URL:
+
+Navigate to the application page.
+Identify the underlying application platform.
+Determine whether an automation module exists for that platform.
+If supported, proceed with the application.
+If unsupported, record the URL and reason, then continue to the next application.
+
+An unsupported application must never stop the entire queue.
+
+Step 3: Complete Application
+
+For supported platforms, the program should automatically:
+
+Fill in personal information.
+Complete education and employment history fields.
+Upload the user's resume.
+Customize a user-provided cover letter for the specific company and position.
+Upload the customized cover letter when required.
+Answer application questions using previously stored information.
+Navigate multi-page application forms.
+Validate required fields before submission.
+
+The program must never fabricate qualifications, employment history, education, certifications, or other personal information.
+
+If an answer is unavailable or uncertain, the application should be flagged for user intervention.
+
+Step 4: Submit Application
+
+When all required information has been provided and automated submission is permitted:
+
+Submit the application.
+Check for confirmation of successful submission.
+Record the application result.
+Continue to the next URL.
+
+If submission cannot be confirmed, record the application as Uncertain, rather than automatically retrying and potentially submitting duplicates.
+
+Step 5: Generate Final Report
+
+After processing all URLs, generate a report containing:
+
+Successfully Applied
+
+Company
+Position
+Application URL
+Submission date/time
+Confirmation status
+
+Needs Attention
+
+Company
+Position
+Application URL
+Reason for failure
+Required user action
+
+Uncertain
+
+Applications where submission may have occurred but could not be verified.
+
+Skipped
+
+Duplicate applications.
+Unsupported platforms.
+Applications where automation is not permitted.
+
+The user will review unsuccessful applications, update automation modules or stored information as necessary, and retry them.
+
+3. Technical Architecture
+Recommended Technology Stack
+Component	Technology
+Primary programming language	Python
+Browser automation	Playwright
+Application tracking	SQLite
+Personal information storage	JSON
+Document storage	Local files
+User interface	Minimal local interface
+Asynchronous execution	Python asyncio
+Version control	Git
+
+The architecture should prioritize simplicity, reliability, and extensibility.
+
+Avoid introducing unnecessary frameworks or dependencies.
+
+Modular Application Platform Support
+
+Different employers frequently use common applicant tracking systems.
+
+The program should maintain separate automation modules for supported platforms.
+
+Examples include:
+
+Greenhouse
+Workday
+Lever
+Other platforms added later
+
+Each module should contain the logic required to navigate and complete applications on that platform.
+
+The main program should identify the appropriate module automatically.
+
+Important: The program is not expected to learn unfamiliar platforms independently.
+
+The user will manually develop or update automation modules when new application formats are encountered.
+
+Once a platform is supported, its module should be reusable across different employers using that platform, subject to employer-specific differences.
+
+Centralized User Profile
+
+Maintain one structured source of personal information containing:
+
+Contact information
+Education
+Employment history
+Technical skills
+Resume location
+Cover letter template
+Frequently requested application answers
+User preferences
+
+All automation modules should retrieve information from this centralized profile.
+
+Changes to personal information should not require modifications to individual automation modules.
+
+Sensitive information and credentials must be stored securely.
+
+Cover Letter Customization
+
+The user will provide a base cover letter.
+
+The program should support modifying this letter for individual applications.
+
+Customization may include:
+
+Company name
+Position title
+Relevant technical skills
+Relevant professional experience
+Job-specific wording
+
+The program must preserve the user's actual experience and must not invent accomplishments.
+
+Initially, deterministic templates and placeholders are acceptable.
+
+More sophisticated customization may be added later using a locally hosted AI model, provided it remains free.
+
+4. Error Handling and Recovery
+
+The program must be designed for unattended execution.
+
+An error affecting one application must not interrupt processing of other applications.
+
+Potential issues include:
+
+Unsupported application platforms.
+Missing personal information.
+Unrecognized application questions.
+Required authentication.
+CAPTCHA or human verification.
+Failed document uploads.
+Website errors.
+Submission failures.
+Uncertain submission results.
+
+When an issue occurs:
+
+Record the application URL.
+Record the reason for failure.
+Preserve relevant progress where possible.
+Mark the application as requiring attention.
+Continue processing the remaining queue.
+
+The program must not bypass CAPTCHA, authentication, access controls, or website restrictions.
+
+5. Application Tracking
+
+Use a local SQLite database to maintain application history.
+
+The program should:
+
+Record completed applications.
+Track unsuccessful attempts.
+Prevent duplicate submissions.
+Track applications requiring attention.
+Preserve application timestamps.
+Allow unsuccessful applications to be retried.
+
+Applications should be identifiable by company, position, and relevant application identifiers rather than URL alone.
+
+6. User Interface
+
+The initial interface should be minimal.
+
+Required functionality:
+
+Input multiple application URLs.
+Start processing.
+View processing status.
+Review completed applications.
+Review applications requiring attention.
+Retry failed applications.
+
+A sophisticated graphical interface is not required for the first version.
+
+A command-line interface or simple local interface is acceptable.
+
+The primary objective is functional automation, not visual polish.
+
+7. Development Guardrails
+Guardrail 1: Completely Free
+
+The project must not require any paid services, subscriptions, API credits, or hosting.
+
+Prioritize free, open-source, locally executable technologies.
+
+Avoid paid AI APIs.
+
+If AI functionality becomes necessary, investigate locally hosted models.
+
+Guardrail 2: Maximum Autonomy
+
+The program should require as little user interaction as possible.
+
+The user should not need to supervise individual applications.
+
+The ideal workflow is:
+
+Provide URLs → Start program → Leave it running → Review results.
+
+The program should only request intervention when it cannot safely or reliably proceed.
+
+Guardrail 3: Immediate Usability
+
+Prioritize delivering a functional minimum viable product over developing a sophisticated architecture.
+
+Do not spend excessive time implementing optional features before basic application automation works.
+
+The first version should support at least one application platform and process multiple URLs.
+
+Guardrail 4: Manual Platform Development
+
+Do not build an AI agent responsible for discovering how unfamiliar application websites work.
+
+Instead:
+
+Use predefined automation modules.
+Identify supported platforms.
+Skip unsupported platforms.
+Allow the user to manually extend functionality.
+
+The system should become more capable as additional modules are developed.
+
+Guardrail 5: No Automated Job Discovery Required
+
+The user will manually locate relevant job opportunities.
+
+Do not prioritize job scraping, automated searching, or job recommendation functionality.
+
+Guardrail 6: Accurate Information
+
+Never invent personal information or qualifications.
+
+Use only verified information from the user's profile, resume, cover letter, and explicitly provided answers.
+
+Unknown questions must be flagged rather than guessed.
+
+Guardrail 7: Website Compliance
+
+Respect application websites' terms and technical restrictions.
+
+Do not implement CAPTCHA bypasses, security circumvention, or unauthorized automated access.
+
+Automated submission should only occur where permitted.
+
+Guardrail 8: Background Execution
+
+The program should eventually operate without requiring continuous user supervision.
+
+Initially, a visible browser is acceptable for development and troubleshooting.
+
+The architecture should allow future background execution.
+
+Guardrail 9: Incremental Development
+
+Build and test functionality incrementally.
+
+Avoid unnecessary complexity.
+
+New platform modules should integrate without requiring significant changes to existing functionality.
+
+8. Development Priorities
+Phase 1: Functional Prototype
+
+Develop:
+
+Basic Python project.
+Playwright browser automation.
+Centralized personal profile.
+Support for one application platform.
+Automatic form completion.
+Resume upload.
+Submission handling and verification.
+
+Deliverable: A working application assistant capable of completing supported applications.
+
+Phase 2: Multiple Applications
+
+Implement:
+
+Multiple URL input.
+Sequential processing.
+Platform recognition.
+Error handling.
+Application tracking.
+Final results report.
+
+Deliverable: A program capable of processing an application queue without continuous supervision.
+
+Phase 3: Additional Platforms
+
+Implement:
+
+Additional application platform modules.
+Reusable form-completion functions.
+Improved support for custom questions.
+Better recovery from failed applications.
+
+Deliverable: Expanded compatibility with employer application websites.
+
+Phase 4: Advanced Automation
+
+Potential improvements:
+
+Background execution.
+Local AI-assisted cover letter customization.
+Notifications when intervention is required.
+Automatic retries for safely recoverable failures.
+Improved application history and reporting.
+
+These features are secondary to delivering a functional initial version.
+
+9. Definition of Success
+
+The project will be considered successful when the user can:
+
+Provide multiple job application URLs.
+Start the program with minimal interaction.
+Leave the program running independently.
+Have supported applications completed and submitted automatically where permitted.
+Receive a report identifying successful, unsuccessful, skipped, and uncertain applications.
+Update the program to support additional application platforms.
+Reuse existing platform modules for future applications.
+Accomplish all of this without paying for software, APIs, or hosting.
+Ultimate Project Goal
+
+Build a reliable, modular, free job application automation assistant that handles the repetitive application process independently, while allowing the user to focus on finding suitable opportunities and resolving exceptional cases.
+
+Development guidance: Start with the smallest working implementation. Prioritize application completion, reliable submission verification, and error recovery. Build toward greater autonomy without sacrificing accuracy or maintainability.
+
+10. Current Project Status
+
+Project Name: Artemis
+
+Development Environment:
+
+Operating System: Windows
+IDE: Visual Studio Code
+Programming Language: Python 3.14
+Version Control: Git and GitHub
+Browser Automation: Playwright with Chromium
+
+Completed Setup:
+
+Visual Studio Code, Python, and Git have been installed and configured.
+A GitHub repository named Artemis has been created and cloned locally.
+The initial project structure has been established, including directories for automation modules, configuration, application data, and documents.
+A Python virtual environment (.venv) has been created and recognized by VS Code.
+The project includes main.py, .gitignore, README.md, and requirements.txt.
+
+Current Implementation Status:
+
+Artemis is in its initial development stage. The project structure and Python environment have been established, but no functional job application automation has been implemented.
+
+Playwright and Chromium installation, browser automation testing, and the initial Git commit have not yet been explicitly confirmed.
