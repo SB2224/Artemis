@@ -1,5 +1,7 @@
+import asyncio
 import re
 from pathlib import Path
+from automation.cover_letter import generate_cover_letter
 
 from playwright.async_api import (
     Page,
@@ -507,6 +509,55 @@ async def process_greenhouse(page: Page, profile: dict):
 
     results = {}
 
+    # Generate the customized cover letter once per application.
+    customized_cover_letter = None
+
+    if any(field["id"] == "cover_letter" for field in fields):
+        page_title = await page.title()
+
+        match = re.search(
+            r"Job Application for (.+?) at (.+)",
+            page_title,
+            re.IGNORECASE,
+        )
+
+        if match:
+            position = match.group(1).strip()
+            company = match.group(2).split(" - ")[0].strip()
+
+            print(f"\nDetected company: {company}")
+            print(f"Detected position: {position}")
+
+            template_path = profile.get("documents", {}).get("cover_letter")
+
+            if template_path:
+                try:
+                    customized_cover_letter = await asyncio.to_thread(
+                        generate_cover_letter,
+                        template_path=template_path,
+                        company=company,
+                        position=position,
+                    )
+
+                    print(
+                        f"Customized cover letter ready: "
+                        f"{customized_cover_letter.name}"
+                    )
+
+                except Exception as error:
+                    print(
+                        f"Cover letter generation failed: "
+                        f"{type(error).__name__}: {error}"
+                    )
+
+            else:
+                print("No cover letter template found in profile.")
+
+        else:
+            print(
+                "Could not identify company and position " "from the application title."
+            )
+
     for details in fields:
         field_id = details["id"]
         label = details["label"] or field_id
@@ -526,7 +577,10 @@ async def process_greenhouse(page: Page, profile: dict):
                     results[field_id] = "NEEDS ATTENTION"
                     continue
 
-                path = profile.get("documents", {}).get(document_key)
+                if document_key == "cover_letter":
+                    path = customized_cover_letter
+                else:
+                    path = profile.get("documents", {}).get(document_key)
 
                 success = await upload_document(
                     page,
