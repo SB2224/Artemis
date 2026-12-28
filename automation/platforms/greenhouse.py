@@ -495,6 +495,159 @@ async def verify_documents(page, profile, results):
 
 
 # --------------------------------------------------
+# Submission Eligibility
+# --------------------------------------------------
+
+
+def check_submission_eligibility(fields, results):
+    """
+    Determine whether all required application fields
+    have been successfully completed.
+
+    Returns:
+        (eligible, incomplete_fields)
+    """
+
+    incomplete_fields = []
+
+    for details in fields:
+        if not details["required"]:
+            continue
+
+        field_id = details["id"]
+        status = results.get(field_id)
+
+        if status != "FILLED":
+            incomplete_fields.append(
+                {
+                    "id": field_id,
+                    "label": details["label"] or field_id,
+                    "status": status or "NOT PROCESSED",
+                }
+            )
+
+    return len(incomplete_fields) == 0, incomplete_fields
+
+
+# --------------------------------------------------
+# Automatic Submission
+# --------------------------------------------------
+
+
+async def submit_application(page, fields, results):
+    """
+    Submit a completed Greenhouse application once.
+
+    Returns:
+        SUBMITTED
+        NEEDS ATTENTION
+        UNCERTAIN
+    """
+
+    eligible, incomplete_fields = check_submission_eligibility(
+        fields,
+        results,
+    )
+
+    print("\nSubmission")
+    print("----------")
+
+    if not eligible:
+        print("NEEDS ATTENTION: Required fields are incomplete.")
+
+        for field in incomplete_fields:
+            print(f"- {field['label']} " f"({field['id']}): {field['status']}")
+
+        return "NEEDS ATTENTION"
+
+    # Locate the Submit Application button.
+    submit_button = page.get_by_role(
+        "button",
+        name=re.compile(
+            r"^\s*submit application\s*$",
+            re.IGNORECASE,
+        ),
+    )
+
+    if await submit_button.count() != 1:
+        print("NEEDS ATTENTION: Submit button not uniquely identified.")
+        return "NEEDS ATTENTION"
+
+    # Verify that the button can be clicked.
+    try:
+        await submit_button.click(
+            trial=True,
+            timeout=5000,
+        )
+
+    except Exception as error:
+        print(
+            f"NEEDS ATTENTION: Submit button unavailable " f"({type(error).__name__})"
+        )
+        return "NEEDS ATTENTION"
+
+    # ----------------------------------------------
+    # Submit Exactly Once
+    # ----------------------------------------------
+
+    print("Submitting application...")
+
+    try:
+        await submit_button.click(
+            timeout=10000,
+        )
+
+    except Exception as error:
+        # The click may have reached the website before
+        # Playwright reported an error.
+        # Never click again automatically.
+        print(f"Submission click returned: " f"{type(error).__name__}")
+
+    # ----------------------------------------------
+    # Verify Submission
+    # ----------------------------------------------
+
+    confirmation = page.get_by_role(
+        "heading",
+        name=re.compile(
+            r"(thank you for applying|"
+            r"application submitted|"
+            r"application received|"
+            r"application successfully submitted)",
+            re.IGNORECASE,
+        ),
+    )
+
+    try:
+        await confirmation.first.wait_for(
+            state="visible",
+            timeout=15000,
+        )
+
+        print("SUBMITTED: Application confirmation detected.")
+        return "SUBMITTED"
+
+    except PlaywrightTimeoutError:
+        print(
+            "UNCERTAIN: Submission was attempted, " "but no confirmation was detected."
+        )
+
+        print("Automatic retry disabled.")
+
+        return "UNCERTAIN"
+
+    except Exception as error:
+        print(
+            f"UNCERTAIN: Confirmation could not be checked "
+            f"({type(error).__name__})."
+        )
+
+        print("Automatic retry disabled.")
+
+        return "UNCERTAIN"
+
+
+# --------------------------------------------------
 # Main Greenhouse Automation
 # --------------------------------------------------
 
@@ -676,6 +829,44 @@ async def process_greenhouse(page: Page, profile: dict):
     for field_id, status in results.items():
         print(f"{field_id}: {status}")
 
-    print("\nApplication has NOT been submitted.")
+        # ----------------------------------------------
+    # Submission Eligibility
+    # ----------------------------------------------
+
+    eligible, incomplete_fields = check_submission_eligibility(
+        fields,
+        results,
+    )
+
+    print("\nSubmission Eligibility")
+    print("----------------------")
+
+    if eligible:
+        print("READY TO SUBMIT")
+        print("All required fields are FILLED.")
+
+    else:
+        print("NOT READY TO SUBMIT")
+        print("The following required fields need attention:")
+
+        for field in incomplete_fields:
+            print(f"- {field['label']} " f"({field['id']}): {field['status']}")
+
+    # ----------------------------------------------
+    # Automatic Submission
+    # ----------------------------------------------
+
+    submission_status = await submit_application(
+        page,
+        fields,
+        results,
+    )
+
+    print("\nGreenhouse Submission Report")
+    print("----------------------------")
+    print(f"Application URL: {page.url}")
+    print(f"Submission status: {submission_status}")
+
+    results["submission_status"] = submission_status
 
     return results
