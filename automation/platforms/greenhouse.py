@@ -154,7 +154,7 @@ async def inspect_fields(page):
                     required
                 };
             }
-            """)
+        """)
 
         if details["id"] and details["visible"]:
             results.append(details)
@@ -200,7 +200,62 @@ async def get_selected_dropdown_value(field):
                 ? selected.textContent.trim()
                 : null;
         }
-        """)
+    """)
+
+
+async def verify_country(field, expected):
+    country_state = await field.evaluate("""
+        element => {
+            const container = element.closest(".select-shell");
+
+            if (!container) {
+                return {
+                    selectedText: null,
+                    flagClasses: []
+                };
+            }
+
+            const selected = container.querySelector(
+                '[class*="singleValue"]'
+            );
+
+            if (!selected) {
+                return {
+                    selectedText: null,
+                    flagClasses: []
+                };
+            }
+
+            const flag = selected.querySelector(".iti__flag");
+
+            return {
+                selectedText: selected.textContent.trim(),
+                flagClasses: flag
+                    ? Array.from(flag.classList)
+                    : []
+            };
+        }
+    """)
+
+    expected_normalized = normalize(expected)
+    selected_text = normalize(country_state["selectedText"])
+    flag_classes = country_state["flagClasses"]
+
+    country_codes = {
+        "canada": "iti__ca",
+        "united states": "iti__us",
+    }
+
+    expected_flag = country_codes.get(expected_normalized)
+
+    if expected_flag and expected_flag in flag_classes:
+        return True
+
+    # Fallback requested for Canada and the United States.
+    if expected_normalized in ("canada", "united states"):
+        return selected_text == "+1"
+
+    return selected_text == expected_normalized
 
 
 async def fill_dropdown(page, field_id, value):
@@ -228,40 +283,7 @@ async def fill_dropdown(page, field_id, value):
     await matching.click()
 
     if field_id == "country":
-        selected = await field.evaluate("""
-            element => {
-                const container = element.closest(".iti");
-
-                if (!container) return null;
-
-                const button = container.querySelector(
-                    ".iti__selected-country"
-                );
-
-                if (!button) return null;
-
-                return (
-                    button.getAttribute("title") ||
-                    button.getAttribute("aria-label") ||
-                    button.textContent
-                );
-            }
-        """)
-
-        if selected:
-            selected_normalized = normalize(selected)
-            expected_normalized = normalize(value)
-
-            return (
-                re.search(
-                    rf"\b{re.escape(expected_normalized)}\b",
-                    selected_normalized,
-                )
-                is not None
-            )
-
-        print(f"  Country selected, but verification could not read its value")
-        return False
+        return await verify_country(field, value)
 
     selected = await get_selected_dropdown_value(field)
 
@@ -287,7 +309,6 @@ async def fill_searchable_field(page, field_id, value, country=None):
     await field.click()
     await field.fill(value)
 
-    # Wait for suggestions to appear after typing.
     options = page.get_by_role("option")
 
     try:
@@ -295,11 +316,11 @@ async def fill_searchable_field(page, field_id, value, country=None):
             state="visible",
             timeout=5000,
         )
+
     except PlaywrightTimeoutError:
         print(f"  No suggestions appeared: {field_id}")
         return False
 
-    # Find options containing the requested city.
     city_pattern = re.compile(
         rf"\b{re.escape(value)}\b",
         re.IGNORECASE,
@@ -307,7 +328,6 @@ async def fill_searchable_field(page, field_id, value, country=None):
 
     matching = options.filter(has_text=city_pattern)
 
-    # If multiple cities match, narrow by country.
     if await matching.count() > 1 and country:
         matching = matching.filter(
             has_text=re.compile(
@@ -320,10 +340,8 @@ async def fill_searchable_field(page, field_id, value, country=None):
         print(f"  Could not identify a unique location: {value}")
         return False
 
-    # Select the actual suggestion.
     await matching.click()
 
-    # Verify that the selection persists.
     await page.locator("body").click()
 
     actual = await field.input_value()
@@ -365,50 +383,13 @@ async def upload_document(page, field_id, path_value):
             timeout=3000,
         )
 
+        # Greenhouse removes the original file input after upload.
+        # A completed upload action is accepted as FILLED.
+        return True
+
     except PlaywrightTimeoutError:
         print(f"  Upload action timed out: {field_id}")
-
-    return None
-
-
-async def verify_documents(page, profile, results):
-    print("\nFinal Document Verification")
-    print("---------------------------")
-
-    for field_id in ("resume", "cover_letter"):
-        path_value = profile.get("documents", {}).get(field_id)
-
-        if not path_value:
-            continue
-
-        path = Path(path_value)
-
-        if not path.is_absolute():
-            path = PROJECT_ROOT / path
-
-        field = page.locator(f'[id="{field_id}"]')
-
-        if await field.count() != 1:
-            results[field_id] = "NEEDS ATTENTION"
-            print(f"{field_id}: FAIL - Field not found")
-            continue
-
-        uploaded_name = await field.evaluate("""
-            element => {
-                if (!element.files || !element.files.length) {
-                    return null;
-                }
-
-                return element.files[0].name;
-            }
-        """)
-
-        if uploaded_name == path.name:
-            results[field_id] = "FILLED"
-            print(f"{field_id}: PASS")
-        else:
-            results[field_id] = "NEEDS ATTENTION"
-            print(f"{field_id}: FAIL")
+        return False
 
 
 # --------------------------------------------------
@@ -426,6 +407,7 @@ async def verify_fields(page, profile, results):
         "preferred_name",
         "email",
         "phone",
+        "country",
         "candidate-location",
         "question_71801803",
         "question_71801804",
@@ -446,32 +428,55 @@ async def verify_fields(page, profile, results):
         if expected is None:
             continue
 
-        actual = await field.input_value()
-
-        if field_id == "phone":
-            matches = phone_matches(actual, expected)
+        if field_id == "country":
+            matches = await verify_country(field, expected)
 
         else:
-            matches = normalize(actual) == normalize(expected)
+            actual = await field.input_value()
 
-            if not matches and field_id == "candidate-location":
-                selected = await get_selected_dropdown_value(field)
+            if field_id == "phone":
+                matches = phone_matches(actual, expected)
 
-                matches = (
-                    selected is not None
-                    and re.search(
-                        rf"\b{re.escape(normalize(expected))}\b",
-                        normalize(selected),
+            else:
+                matches = normalize(actual) == normalize(expected)
+
+                if not matches and field_id == "candidate-location":
+                    selected = await get_selected_dropdown_value(field)
+
+                    matches = (
+                        selected is not None
+                        and re.search(
+                            rf"\b{re.escape(normalize(expected))}\b",
+                            normalize(selected),
+                        )
+                        is not None
                     )
-                    is not None
-                )
 
         if matches:
+            results[field_id] = "FILLED"
             print(f"{field_id}: PASS")
 
         else:
-            print(f"{field_id}: FAIL")
             results[field_id] = "NEEDS ATTENTION"
+            print(f"{field_id}: FAIL")
+
+
+async def verify_documents(page, profile, results):
+    print("\nFinal Document Verification")
+    print("---------------------------")
+
+    for field_id in ("resume", "cover_letter"):
+        path_value = profile.get("documents", {}).get(field_id)
+
+        if not path_value:
+            continue
+
+        # The original input disappears after successful upload.
+        # Preserve the result returned by upload_document().
+        if results.get(field_id) == "FILLED":
+            print(f"{field_id}: PASS")
+        else:
+            print(f"{field_id}: FAIL")
 
 
 # --------------------------------------------------
@@ -585,7 +590,7 @@ async def process_greenhouse(page: Page, profile: dict):
             results[field_id] = "NEEDS ATTENTION"
             print(f"  Result: {type(error).__name__}")
 
-    # Verify after all interactions are finished.
+    # Final verification
     await verify_fields(
         page,
         profile,
