@@ -53,7 +53,7 @@ def phone_matches(actual, expected):
 def find_answer(field_id, label, profile):
     personal = profile.get("personal_information", {})
     links = profile.get("professional_links", {})
-    answers = profile.get("application_answers", {})
+    answers = profile.get("application_answers", [])
 
     field_mapping = {
         "first_name": personal.get("first_name"),
@@ -79,9 +79,22 @@ def find_answer(field_id, label, profile):
     if normalized_label == "website":
         return get_answer(links.get("website"))
 
-    for question, answer in answers.items():
-        if normalize(question) == normalized_label:
-            return get_answer(answer)
+    # Match application questions using AND keyword logic.
+    matching_answers = []
+
+    for rule in answers:
+        keywords = rule.get("keywords", [])
+        answer = rule.get("answer")
+
+        if not keywords or answer is None:
+            continue
+
+        if all(normalize(keyword) in normalized_label for keyword in keywords):
+            matching_answers.append(answer)
+
+    # Only answer when exactly one rule matches.
+    if len(matching_answers) == 1:
+        return get_answer(matching_answers[0])
 
     return None
 
