@@ -81,8 +81,10 @@ async def replace_resume(page, path, report):
         return
 
     try:
-        # Codegen recorded this interaction.
-        await page.locator("#rmkContent").click(timeout=5000)
+        # Open the resume attachment control.
+        await page.locator('span.addAttachments.glyphicon-pencil[role="button"]').click(
+            timeout=15000
+        )
 
         # Existing resume does not block replacement.
         await upload_file(
@@ -154,7 +156,7 @@ async def replace_transcript(page, path, report):
         existing = page.get_by_role(
             "button",
             name=re.compile(
-                r"Transcript.*Delete document",
+                r"Delete document.*Transcript\.pdf",
                 re.IGNORECASE,
             ),
         )

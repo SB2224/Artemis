@@ -113,19 +113,19 @@ async def attempt_login(page, profile):
 
         await username_field.fill(
             str(username),
-            timeout=5000,
+            timeout=15000,
         )
 
         await password_field.fill(
             str(password),
-            timeout=5000,
+            timeout=15000,
         )
 
         await page.get_by_role(
             "button",
             name="Sign In",
             exact=True,
-        ).click(timeout=5000)
+        ).click(timeout=15000)
 
         await page.get_by_role(
             "button",
@@ -160,12 +160,12 @@ async def open_section(page, name):
         if await button.get_attribute("aria-expanded") == "true":
             return True
 
-        await button.click(timeout=5000)
+        await button.click(timeout=15000)
 
         await expect(button).to_have_attribute(
             "aria-expanded",
             "true",
-            timeout=5000,
+            timeout=15000,
         )
 
         return True
@@ -205,12 +205,12 @@ async def fill_text(page, label, value, report):
 
         await field.fill(
             expected,
-            timeout=5000,
+            timeout=15000,
         )
 
         await expect(field).to_have_value(
             expected,
-            timeout=5000,
+            timeout=15000,
         )
 
         record_success(report, label)
@@ -263,7 +263,7 @@ async def select_dropdown(page, label, value, report):
             )
             return
 
-        await field.click(timeout=5000)
+        await field.click(timeout=15000)
 
         option = page.get_by_role(
             "option",
@@ -280,7 +280,7 @@ async def select_dropdown(page, label, value, report):
             )
             return
 
-        await option.click(timeout=5000)
+        await option.click(timeout=15000)
 
         # Verify the control reflects the new selection.
         actual = await field.evaluate("""element => {
@@ -421,12 +421,12 @@ async def add_employment_record(page):
 
     before = await fields.count()
 
-    await button.click(timeout=5000)
+    await button.click(timeout=15000)
 
     try:
         await expect(fields).to_have_count(
             before + 1,
-            timeout=5000,
+            timeout=15000,
         )
 
         return True
@@ -487,12 +487,12 @@ async def fill_employment_date(
         if input_type == "date":
             await field.fill(
                 expected,
-                timeout=5000,
+                timeout=15000,
             )
 
             await expect(field).to_have_value(
                 expected,
-                timeout=5000,
+                timeout=15000,
             )
 
             record_success(report, name)
@@ -619,12 +619,12 @@ async def fill_employment_history(page, profile, report):
 
                 await field.fill(
                     as_text(value),
-                    timeout=5000,
+                    timeout=15000,
                 )
 
                 await expect(field).to_have_value(
                     as_text(value),
-                    timeout=5000,
+                    timeout=15000,
                 )
 
                 record_success(report, name)
@@ -716,7 +716,7 @@ async def fill_geographic_mobility(
                 )
                 return
 
-            await button.click(timeout=5000)
+            await button.click(timeout=15000)
 
         except Exception as error:
             record_failure(
@@ -779,12 +779,12 @@ async def fill_job_questions(page, profile, report):
             if textbox is not None:
                 await textbox.fill(
                     as_text(answer),
-                    timeout=5000,
+                    timeout=15000,
                 )
 
                 await expect(textbox).to_have_value(
                     as_text(answer),
-                    timeout=5000,
+                    timeout=15000,
                 )
 
                 record_success(
@@ -802,10 +802,10 @@ async def fill_job_questions(page, profile, report):
             )
 
             if radio is not None:
-                await radio.check(timeout=5000)
+                await radio.check(timeout=15000)
 
                 await expect(radio).to_be_checked(
-                    timeout=5000,
+                    timeout=15000,
                 )
 
                 record_success(
