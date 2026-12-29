@@ -12,6 +12,8 @@ from automation.platforms.sapsf_documents import (
     process_documents,
 )
 
+TIMEOUT = 15000
+
 
 def normalize(value):
     return (
@@ -113,19 +115,19 @@ async def attempt_login(page, profile):
 
         await username_field.fill(
             str(username),
-            timeout=15000,
+            timeout=TIMEOUT,
         )
 
         await password_field.fill(
             str(password),
-            timeout=15000,
+            timeout=TIMEOUT,
         )
 
         await page.get_by_role(
             "button",
             name="Sign In",
             exact=True,
-        ).click(timeout=15000)
+        ).click(timeout=TIMEOUT)
 
         await page.get_by_role(
             "button",
@@ -133,7 +135,7 @@ async def attempt_login(page, profile):
             exact=True,
         ).wait_for(
             state="visible",
-            timeout=15000,
+            timeout=TIMEOUT,
         )
 
         return True
@@ -160,12 +162,12 @@ async def open_section(page, name):
         if await button.get_attribute("aria-expanded") == "true":
             return True
 
-        await button.click(timeout=15000)
+        await button.click(timeout=TIMEOUT)
 
         await expect(button).to_have_attribute(
             "aria-expanded",
             "true",
-            timeout=15000,
+            timeout=TIMEOUT,
         )
 
         return True
@@ -205,12 +207,12 @@ async def fill_text(page, label, value, report):
 
         await field.fill(
             expected,
-            timeout=15000,
+            timeout=TIMEOUT,
         )
 
         await expect(field).to_have_value(
             expected,
-            timeout=15000,
+            timeout=TIMEOUT,
         )
 
         record_success(report, label)
@@ -223,6 +225,103 @@ async def fill_text(page, label, value, report):
         )
 
 
+# --------------------------------------------------
+# SAP DROPDOWN HANDLING
+# --------------------------------------------------
+
+DROPDOWN_ALIASES = {
+    "degree": {
+        "bachelor of science": "Bachelor of Science - BSc",
+        "bachelor of science - bsc": "Bachelor of Science - BSc",
+    },
+}
+
+
+def resolve_dropdown_value(label, value):
+    """
+    Convert known profile values to their
+    recorded SAP option labels.
+
+    Never invent an option.
+    """
+
+    expected = as_text(value)
+
+    if expected is None:
+        return None
+
+    aliases = DROPDOWN_ALIASES.get(
+        normalize(label),
+        {},
+    )
+
+    return aliases.get(
+        normalize(expected),
+        expected,
+    )
+
+
+async def get_dropdown_control(page, label):
+    """
+    SAP uses both button and combobox controls.
+    """
+
+    for locator in [
+        page.get_by_role(
+            "button",
+            name=label,
+            exact=True,
+        ),
+        page.get_by_role(
+            "combobox",
+            name=label,
+            exact=True,
+        ),
+    ]:
+        field = await unique_visible(locator)
+
+        if field is not None:
+            return field
+
+    return None
+
+
+async def get_visible_dropdown_options(page):
+    """
+    SAP Codegen HTML:
+
+    <li role="option">
+        <a role="menuitem" title="Canada">
+            Canada
+        </a>
+    </li>
+
+    Only inspect options currently visible.
+    """
+
+    locator = page.locator('li[role="option"] a[role="menuitem"][title]')
+
+    options = []
+
+    for index in range(await locator.count()):
+        item = locator.nth(index)
+
+        if not await item.is_visible():
+            continue
+
+        title = await item.get_attribute("title")
+
+        if title:
+            options.append(
+                {
+                    "title": title.strip(),
+                    "locator": item,
+                }
+            )
+
+    return options
+
+
 async def select_dropdown(page, label, value, report):
     if value is None:
         record_skip(
@@ -232,84 +331,151 @@ async def select_dropdown(page, label, value, report):
         )
         return
 
-    expected = as_text(value)
+    expected = resolve_dropdown_value(
+        label,
+        value,
+    )
+
+    print(f"\nDROPDOWN: {label}")
+    print(f"  Profile value: {as_text(value)}")
+    print(f"  SAP target: {expected}")
 
     try:
-        field = None
-
-        # Codegen showed SAP dropdowns may be buttons.
-        for locator in [
-            page.get_by_role(
-                "button",
-                name=label,
-                exact=True,
-            ),
-            page.get_by_role(
-                "combobox",
-                name=label,
-                exact=True,
-            ),
-        ]:
-            field = await unique_visible(locator)
-
-            if field is not None:
-                break
+        field = await get_dropdown_control(
+            page,
+            label,
+        )
 
         if field is None:
             record_failure(
                 report,
                 label,
-                "Dropdown not identified",
+                "Dropdown control not identified",
             )
             return
 
-        await field.click(timeout=15000)
+        # Always open the dropdown, even when
+        # it already contains a value.
+        await field.click(timeout=TIMEOUT)
 
-        option = page.get_by_role(
-            "option",
-            name=expected,
-            exact=True,
+        # The HTML confirms SAP uses menuitem
+        # elements inside role=option elements.
+        target = page.locator('li[role="option"] a[role="menuitem"][title]').filter(
+            has_text=re.compile(
+                rf"^\s*{re.escape(expected)}\s*$",
+                re.IGNORECASE,
+            )
         )
 
-        # SAP's recorded interaction selects a role=option.
-        if await option.count() != 1:
+        # Wait for the expected option to appear.
+        try:
+            await target.first.wait_for(
+                state="visible",
+                timeout=TIMEOUT,
+            )
+
+        except Exception:
+            options = await get_visible_dropdown_options(page)
+
+            available = [item["title"] for item in options]
+
+            print(f"  Available options: {available}")
+
             record_failure(
                 report,
                 label,
-                f"Option '{expected}' not uniquely available",
+                f"Option '{expected}' not found",
             )
             return
 
-        await option.click(timeout=15000)
+        # Match by the recorded title attribute,
+        # not by the parent option's accessible name.
+        options = await get_visible_dropdown_options(page)
 
-        # Verify the control reflects the new selection.
-        actual = await field.evaluate("""element => {
-                if ("value" in element && element.value) {
-                    return String(element.value);
-                }
+        matches = [
+            item for item in options if normalize(item["title"]) == normalize(expected)
+        ]
 
-                return (
-                    element.getAttribute("aria-valuetext")
-                    || element.innerText
-                    || ""
-                ).trim();
-            }""")
+        if len(matches) != 1:
+            print(
+                "  Matching options:",
+                len(matches),
+            )
 
-        if normalize(actual) == normalize(expected):
-            record_success(report, label)
-        else:
             record_failure(
                 report,
                 label,
-                "Option clicked but selection not verified",
+                "Option not uniquely identified",
             )
+            return
+
+        option = matches[0]["locator"]
+
+        await option.click(timeout=TIMEOUT)
+
+        # Read the field after selection.
+        actual = await field.evaluate("""element => {
+                const values = [];
+
+                if ("value" in element && element.value) {
+                    values.push(String(element.value));
+                }
+
+                const ariaValue = element.getAttribute(
+                    "aria-valuetext"
+                );
+
+                if (ariaValue) {
+                    values.push(ariaValue);
+                }
+
+                if (element.innerText) {
+                    values.push(element.innerText.trim());
+                }
+
+                return values;
+            }""")
+
+        verified = any(normalize(item) == normalize(expected) for item in actual)
+
+        if verified:
+            record_success(report, label)
+            return
+
+        # Some SAP controls retain the selected
+        # option through aria-selected.
+        selected = page.locator(
+            'li[role="option"][aria-selected="true"] ' 'a[role="menuitem"][title]'
+        )
+
+        selected_titles = await selected.evaluate_all("""elements => elements.map(
+                element => element.getAttribute("title")
+            )""")
+
+        if any(normalize(title) == normalize(expected) for title in selected_titles):
+            record_success(report, label)
+            return
+
+        print(f"  Field values after click: {actual}")
+        print(f"  Selected option titles: {selected_titles}")
+
+        record_failure(
+            report,
+            label,
+            "Option clicked but selection not verified",
+        )
 
     except Exception as error:
         record_failure(
             report,
             label,
-            type(error).__name__,
+            f"{type(error).__name__}: {error}",
         )
+
+
+# --------------------------------------------------
+# PROFILE INFORMATION
+# --------------------------------------------------
 
 
 async def fill_standard_fields(page, profile, report):
@@ -342,7 +508,10 @@ async def fill_standard_fields(page, profile, report):
         await fill_text(
             page,
             label,
-            find_standard_answer(label, profile),
+            find_standard_answer(
+                label,
+                profile,
+            ),
             report,
         )
 
@@ -353,9 +522,17 @@ async def fill_standard_fields(page, profile, report):
         await select_dropdown(
             page,
             label,
-            find_standard_answer(label, profile),
+            find_standard_answer(
+                label,
+                profile,
+            ),
             report,
         )
+
+
+# --------------------------------------------------
+# FORMAL EDUCATION
+# --------------------------------------------------
 
 
 async def fill_education(page, profile, report):
@@ -397,6 +574,11 @@ async def fill_education(page, profile, report):
         )
 
 
+# --------------------------------------------------
+# EMPLOYMENT HISTORY
+# --------------------------------------------------
+
+
 async def add_employment_record(page):
     button = await unique_visible(
         page.get_by_role(
@@ -421,12 +603,12 @@ async def add_employment_record(page):
 
     before = await fields.count()
 
-    await button.click(timeout=15000)
+    await button.click(timeout=TIMEOUT)
 
     try:
         await expect(fields).to_have_count(
             before + 1,
-            timeout=15000,
+            timeout=TIMEOUT,
         )
 
         return True
@@ -454,6 +636,7 @@ async def fill_employment_date(
 
     try:
         parsed = date.fromisoformat(str(value))
+
         expected = parsed.isoformat()
 
     except ValueError:
@@ -465,7 +648,6 @@ async def fill_employment_date(
         return
 
     try:
-        # Prefer a directly editable date input.
         fields = page.get_by_role(
             "textbox",
             name=label,
@@ -487,23 +669,16 @@ async def fill_employment_date(
         if input_type == "date":
             await field.fill(
                 expected,
-                timeout=15000,
+                timeout=TIMEOUT,
             )
 
             await expect(field).to_have_value(
                 expected,
-                timeout=15000,
+                timeout=TIMEOUT,
             )
 
             record_success(report, name)
             return
-
-        # The recorded SAP calendar uses a value-help
-        # button and gridcell selection.
-        #
-        # The recording does not establish how to
-        # navigate to an arbitrary month and year.
-        # Do not select an incorrect date.
 
         record_skip(
             report,
@@ -619,12 +794,12 @@ async def fill_employment_history(page, profile, report):
 
                 await field.fill(
                     as_text(value),
-                    timeout=15000,
+                    timeout=TIMEOUT,
                 )
 
                 await expect(field).to_have_value(
                     as_text(value),
-                    timeout=15000,
+                    timeout=TIMEOUT,
                 )
 
                 record_success(report, name)
@@ -647,6 +822,11 @@ async def fill_employment_history(page, profile, report):
                 job.get(key),
                 report,
             )
+
+
+# --------------------------------------------------
+# GEOGRAPHIC MOBILITY
+# --------------------------------------------------
 
 
 async def fill_geographic_mobility(
@@ -716,7 +896,7 @@ async def fill_geographic_mobility(
                 )
                 return
 
-            await button.click(timeout=15000)
+            await button.click(timeout=TIMEOUT)
 
         except Exception as error:
             record_failure(
@@ -732,6 +912,11 @@ async def fill_geographic_mobility(
         value,
         report,
     )
+
+
+# --------------------------------------------------
+# JOB-SPECIFIC QUESTIONS
+# --------------------------------------------------
 
 
 async def fill_job_questions(page, profile, report):
@@ -779,12 +964,12 @@ async def fill_job_questions(page, profile, report):
             if textbox is not None:
                 await textbox.fill(
                     as_text(answer),
-                    timeout=15000,
+                    timeout=TIMEOUT,
                 )
 
                 await expect(textbox).to_have_value(
                     as_text(answer),
-                    timeout=15000,
+                    timeout=TIMEOUT,
                 )
 
                 record_success(
@@ -802,10 +987,10 @@ async def fill_job_questions(page, profile, report):
             )
 
             if radio is not None:
-                await radio.check(timeout=15000)
+                await radio.check(timeout=TIMEOUT)
 
                 await expect(radio).to_be_checked(
-                    timeout=15000,
+                    timeout=TIMEOUT,
                 )
 
                 record_success(
@@ -826,6 +1011,11 @@ async def fill_job_questions(page, profile, report):
                 question,
                 type(error).__name__,
             )
+
+
+# --------------------------------------------------
+# MAIN SAP PROCESSOR
+# --------------------------------------------------
 
 
 async def process_sapsf(page: Page, profile: dict):
@@ -868,7 +1058,7 @@ async def process_sapsf(page: Page, profile: dict):
         )
         return report
 
-    # Documents first, matching Codegen order.
+    # Preserve the working document-first order.
     await process_documents(
         page,
         profile,
