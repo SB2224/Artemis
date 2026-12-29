@@ -501,16 +501,12 @@ For internship applications, use end_date_internship.
 
 NEXT MILESTONE:
 
-ENSURE ALL CALENDAR/DATE INPUTS WORK RELIABLY.
+Begin integrating AI into the question answering process.
 
-Requirements:
-1. Successfully populate both Formal Education dates.
-2. Preserve all six working employment dates.
-3. Use direct textbox entry, never calendar popups.
-4. Identify fields using their actual section/group.
-5. Verify dates remain populated after focus changes.
-6. Confirm all eight date fields work in one execution.
-7. Do not modify unrelated working functionality.
+The AI will have the following responsibilites (these can be split into several agents if needed):
+- Find question field inputs on the screen if automated program is incapable (so the automation does not have to rely on consistent formatting)
+- Match questions to answers from JSON profile (so the automation does not have to rely on direct matches)
+- If a question is required and no explicit answers exist in the JSON profile, infer a response using the JSON profile and Resume (only for yes/no or dropdown questions, will not generate answers for free-form/short answers)
 
 After this milestone, address dropdown reliability
 and compatibility across different SAP employers.
