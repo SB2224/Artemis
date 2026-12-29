@@ -5,31 +5,82 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 
 def normalize(value):
-    return re.sub(r"\s+", " ", str(value or "")).strip().lower()
+    return (
+        re.sub(
+            r"\s+",
+            " ",
+            str(value or ""),
+        )
+        .strip()
+        .lower()
+    )
 
 
 def date_value(value):
     """
-    Convert known date formats to DD/MM/YYYY.
-    Do not invent a day for YYYY-MM dates.
+    Convert complete dates to DD/MM/YYYY.
+
+    Never invent missing day information.
     """
     value = str(value or "").strip()
 
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
+    for fmt in (
+        "%Y-%m-%d",
+        "%d/%m/%Y",
+        "%Y/%m/%d",
+    ):
         try:
-            return datetime.strptime(value, fmt).strftime("%d/%m/%Y")
+            return datetime.strptime(
+                value,
+                fmt,
+            ).strftime("%d/%m/%Y")
+
         except ValueError:
-            pass
+            continue
 
     return None
 
 
 async def locate_field(scope, label):
     """
-    Resolve an SAP label through its HTML 'for'
-    attribute, rather than relying exclusively
-    on Playwright's accessible-name matching.
+    Locate a field using its displayed label.
+
+    Prefer accessible names, then HTML label
+    associations as a fallback.
     """
+
+    candidates = [
+        scope.get_by_role(
+            "textbox",
+            name=label,
+            exact=True,
+        ),
+        scope.get_by_role(
+            "combobox",
+            name=label,
+            exact=True,
+        ),
+        scope.get_by_label(
+            label,
+            exact=True,
+        ),
+    ]
+
+    for locator in candidates:
+        try:
+            matches = []
+
+            for index in range(await locator.count()):
+                item = locator.nth(index)
+
+                if await item.is_visible():
+                    matches.append(item)
+
+            if len(matches) == 1:
+                return matches[0]
+
+        except Exception:
+            continue
 
     labels = scope.locator("label.rcmFormFieldLabel")
 
@@ -38,8 +89,7 @@ async def locate_field(scope, label):
     for index in range(await labels.count()):
         item = labels.nth(index)
 
-        text = normalize(await item.inner_text())
-        text = text.lstrip("*").strip()
+        text = normalize((await item.inner_text()).lstrip("*"))
 
         if text != normalize(label):
             continue
@@ -57,33 +107,13 @@ async def locate_field(scope, label):
     if len(matches) == 1:
         return matches[0]
 
-    # SAP comboboxes can expose duplicate accessible
-    # matches. Prefer the actual input element.
-    controls = scope.locator('input[role="combobox"]')
-
-    found = []
-
-    for index in range(await controls.count()):
-        control = controls.nth(index)
-
-        aria = await control.get_attribute("aria-label")
-
-        if normalize(aria) == normalize(label):
-            found.append(control)
-
-    if len(found) == 1:
-        return found[0]
-
     return None
 
 
 async def ensure_visible(field):
-    """
-    The containing section must already be expanded.
-    Never force interaction with hidden controls.
-    """
     try:
         return await field.is_visible()
+
     except Exception:
         return False
 
@@ -93,153 +123,191 @@ async def fill_text(field, value):
         return False, "No stored value"
 
     if not await ensure_visible(field):
-        return False, "Field hidden or section collapsed"
+        return False, "Field not visible"
 
-    value = str(value)
+    expected = str(value)
 
     try:
-        await field.fill(value, timeout=4000)
+        await field.fill(
+            expected,
+            timeout=5000,
+        )
 
         actual = await field.input_value()
 
-        if normalize(actual) == normalize(value):
+        if normalize(actual) == normalize(expected):
             return True, "Verified"
 
-        return False, "Value verification failed"
+        return False, "Entered value did not match"
 
     except Exception as error:
         return False, type(error).__name__
 
 
 async def fill_dropdown(page, field, value):
+    """
+    Use accessibility-based option selection.
+
+    Do not assume the option list is located
+    inside a specific HTML container.
+    """
+
+    if value is None:
+        return False, "No stored value"
+
     if not await ensure_visible(field):
-        return False, "Dropdown hidden"
+        return False, "Dropdown not visible"
 
-    value = str(value)
-
-    controls_id = await field.get_attribute("aria-controls")
-
-    if not controls_id:
-        return False, "Missing aria-controls"
+    expected = str(value)
 
     try:
-        await field.click(timeout=4000)
+        await field.click(timeout=5000)
 
-        listbox = page.locator(f'[id="{controls_id}"]')
+        option = page.get_by_role(
+            "option",
+            name=expected,
+            exact=True,
+        )
 
-        if await listbox.count() != 1:
-            return False, "Controlled list not found"
+        await option.wait_for(
+            state="visible",
+            timeout=5000,
+        )
 
-        options = listbox.locator('[role="option"]')
+        if await option.count() != 1:
+            return False, "Dropdown option not unique"
 
-        matches = []
-
-        for index in range(await options.count()):
-            option = options.nth(index)
-
-            if normalize(await option.inner_text()) == normalize(value):
-                matches.append(option)
-
-        if len(matches) != 1:
-            await page.keyboard.press("Escape")
-            return False, (f"Expected one matching option; found {len(matches)}")
-
-        await matches[0].click(timeout=4000)
+        await option.click(timeout=5000)
 
         actual = await field.input_value()
 
-        if normalize(actual) == normalize(value):
-            return True, "Verified"
+        if normalize(actual) != normalize(expected):
+            return False, "Selected value not verified"
 
-        return False, "Dropdown selection not verified"
+        return True, "Verified"
 
     except Exception as error:
-        try:
-            await page.keyboard.press("Escape")
-        except Exception:
-            pass
-
-        return False, type(error).__name__
+        return False, (f"Dropdown interaction failed: " f"{type(error).__name__}")
 
 
 async def fill_radio(group, answer):
-    options = group.locator(".radioLabel")
+    if answer is None:
+        return False, "No stored answer"
 
-    matches = []
-
-    for index in range(await options.count()):
-        option = options.nth(index)
-
-        if normalize(await option.inner_text()) == normalize(answer):
-            matches.append(option)
-
-    if len(matches) != 1:
-        return False, "Radio option not uniquely found"
-
-    option = matches[0]
+    expected = str(answer)
 
     try:
-        await option.click(timeout=4000)
+        option = group.get_by_role(
+            "radio",
+            name=expected,
+            exact=True,
+        )
 
-        verified = await option.evaluate("""
-            element => {
+        if await option.count() == 1:
+            await option.check(timeout=5000)
+
+            if await option.is_checked():
+                return True, "Verified"
+
+        labels = group.locator(".radioLabel")
+
+        matches = []
+
+        for index in range(await labels.count()):
+            label = labels.nth(index)
+
+            if normalize(await label.inner_text()) == normalize(expected):
+                matches.append(label)
+
+        if len(matches) != 1:
+            return False, "Radio option not uniquely identified"
+
+        await matches[0].click(timeout=5000)
+
+        checked = await matches[0].evaluate("""element => {
                 const input =
                     element.control ||
                     element.querySelector("input");
 
-                if (input) return input.checked === true;
-
-                const radio = element.closest("[role='radio']");
-
-                if (radio) {
-                    return radio.getAttribute("aria-checked") === "true";
+                if (input) {
+                    return input.checked === true;
                 }
 
-                return false;
-            }
-            """)
+                const radio = element.closest(
+                    "[role='radio']"
+                );
 
-        if verified:
-            return True, "Verified"
+                return radio
+                    ? radio.getAttribute("aria-checked") === "true"
+                    : false;
+            }""")
 
-        return False, "Radio selection not verified"
+        return (
+            checked,
+            "Verified" if checked else "Radio selection not verified",
+        )
 
     except Exception as error:
         return False, type(error).__name__
 
 
 async def fill_field(page, field, value):
+    """
+    Select the appropriate interaction based on
+    the actual control type.
+    """
+
     if value is None:
         return False, "No stored value"
 
-    tag = await field.evaluate("element => element.tagName.toLowerCase()")
+    try:
+        tag = await field.evaluate("element => element.tagName.toLowerCase()")
 
-    role = await field.get_attribute("role")
-    field_type = await field.get_attribute("type")
+        role = await field.get_attribute("role")
 
-    if role == "combobox":
-        return await fill_dropdown(page, field, value)
+        field_type = await field.get_attribute("type")
 
-    if tag == "select":
-        try:
-            await field.select_option(label=str(value))
+        field_id = await field.get_attribute("id") or ""
 
-            selected = await field.evaluate(
-                "element => element.selectedOptions[0]?.textContent"
+        if role == "combobox":
+            return await fill_dropdown(
+                page,
+                field,
+                value,
             )
 
-            return (normalize(selected) == normalize(value), "Selection verified")
-        except Exception as error:
-            return False, type(error).__name__
+        if tag == "select":
+            await field.select_option(
+                label=str(value),
+                timeout=5000,
+            )
 
-    if field_type == "date" or (await field.get_attribute("id") or "").endswith(
-        "_datepicker"
-    ):
-        converted = date_value(value)
+            selected = await field.evaluate("""element =>
+                    element.selectedOptions[0]?.textContent
+                """)
 
-        if converted is None:
-            return False, "Date requires an exact day"
+            verified = normalize(selected) == normalize(value)
 
-        return await fill_text(field, converted)
+            return (
+                verified,
+                "Verified" if verified else "Selection not verified",
+            )
 
-    return await fill_text(field, value)
+        if field_type == "date" or field_id.endswith("_datepicker"):
+            converted = date_value(value)
+
+            if converted is None:
+                return False, "Date requires an exact day"
+
+            return await fill_text(
+                field,
+                converted,
+            )
+
+        return await fill_text(
+            field,
+            value,
+        )
+
+    except Exception as error:
+        return False, type(error).__name__

@@ -1,4 +1,6 @@
 import asyncio
+import re
+
 from pathlib import Path
 
 from automation.cover_letter import generate_cover_letter
@@ -20,76 +22,86 @@ def resolve_document(value):
     return path if path.is_file() else None
 
 
-async def upload_document(page, document_name, path_value):
+async def find_document_section(page):
+    sections = page.locator(".rcmFormSection")
+
+    matches = []
+
+    for index in range(await sections.count()):
+        section = sections.nth(index)
+
+        heading = section.locator("h2.rcmFormSectionTitle")
+
+        if await heading.count() != 1:
+            continue
+
+        title = (await heading.inner_text()).strip()
+
+        if title.lower() == "my documents":
+            matches.append(section)
+
+    return matches[0] if len(matches) == 1 else None
+
+
+async def upload_document(
+    page,
+    document_name,
+    path_value,
+):
     path = resolve_document(path_value)
 
     if path is None:
         return False, "Document not found"
 
-    section = page.locator(".rcmFormSection").filter(
-        has=page.locator(
-            "h2.rcmFormSectionTitle",
-            has_text="My Documents",
-        )
-    )
+    section = await find_document_section(page)
 
-    if await section.count() != 1:
-        return False, "Document section not found"
-
-    # Existing attachment controls may differ
-    # from the empty Add a Document tile.
-    controls = section.locator("[role='button'], button, a, " ".attachmentBtn")
-
-    matches = []
-
-    for index in range(await controls.count()):
-        item = controls.nth(index)
-
-        if not await item.is_visible():
-            continue
-
-        label = await item.evaluate("""
-            element => (
-                element.innerText ||
-                element.getAttribute("aria-label") ||
-                element.getAttribute("title") ||
-                ""
-            ).trim()
-            """)
-
-        if "add a document" in label.lower() or "upload" in label.lower():
-            matches.append(item)
-
-    if len(matches) != 1:
-        return False, "Upload control not uniquely identified"
+    if section is None:
+        return False, "My Documents section not found"
 
     try:
-        await matches[0].click(timeout=4000)
-
-        upload_option = page.get_by_text(
-            "Upload from device",
+        upload_control = page.get_by_role(
+            "button",
+            name="Upload from Device",
             exact=True,
         )
 
-        if await upload_option.count() != 1:
-            return False, "Upload from device unavailable"
+        if document_name == "Cover Letter":
+            cover_button = page.get_by_role(
+                "button",
+                name=re.compile(
+                    r"Cover Letter.*Attach a Cover",
+                    re.IGNORECASE,
+                ),
+            )
 
-        async with page.expect_file_chooser(timeout=5000) as chooser_info:
-            await upload_option.click()
+            if await cover_button.count() != 1:
+                return False, "Cover letter attachment control unavailable"
 
-        chooser = await chooser_info.value
+            await cover_button.click(timeout=5000)
 
-        await chooser.set_files(str(path))
+        if await upload_control.count() != 1:
+            return False, "Upload from Device control not unique"
 
-        await page.wait_for_timeout(1200)
+        await upload_control.set_input_files(
+            str(path),
+            timeout=5000,
+        )
 
-        # Do not assume the website accepted the file.
+        await page.wait_for_timeout(1000)
+
         filename = page.get_by_text(
             path.name,
             exact=False,
         )
 
-        if await filename.count() > 0:
+        visible = False
+
+        for index in range(await filename.count()):
+            if await filename.nth(index).is_visible():
+                visible = True
+                break
+
+        if visible:
             return True, "Attachment visible"
 
         return False, "File selected but attachment not confirmed"
@@ -105,7 +117,14 @@ async def process_documents(
     company=None,
     position=None,
 ):
-    documents = profile.get("documents", {})
+    documents = profile.get(
+        "documents",
+        {},
+    )
+
+    if not isinstance(documents, dict):
+        report["attention_fields"].append("Documents: Invalid profile configuration")
+        return
 
     resume = documents.get("resume")
 
@@ -118,6 +137,7 @@ async def process_documents(
 
         if success:
             report["filled_fields"].append("Resume/CV")
+
         else:
             report["attention_fields"].append(f"Resume/CV: {reason}")
 
@@ -140,8 +160,6 @@ async def process_documents(
             position=position,
         )
 
-        print(f"Generated cover letter: {generated}")
-
         success, reason = await upload_document(
             page,
             "Cover Letter",
@@ -150,6 +168,7 @@ async def process_documents(
 
         if success:
             report["filled_fields"].append("Cover Letter")
+
         else:
             report["attention_fields"].append(f"Cover Letter: {reason}")
 

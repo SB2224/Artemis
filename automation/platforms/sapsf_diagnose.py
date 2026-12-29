@@ -1,17 +1,45 @@
+"""
+Artemis SAP SuccessFactors comprehensive diagnostic.
+
+Purpose:
+    Discover how the visible SAP interface works.
+
+Tests:
+    - Visible section headings
+    - Visible field and question labels
+    - Accessible roles and names
+    - Section expansion
+    - Dropdown opening and available options
+    - Add controls and repeatable records
+    - Document upload interface
+    - Frames
+    - Before-and-after interaction states
+
+Safety:
+    - Never submits an application
+    - Never saves an application
+    - Never deletes records
+    - Never enters fabricated values
+    - Never uploads a document
+    - May expand sections and create empty records
+
+Entry point:
+    diagnose_sapsf(page, profile)
+"""
+
 import json
 import re
+from datetime import datetime
 from pathlib import Path
-
-from automation.platforms.sapsf_answers import (
-    find_standard_answer,
-)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+OUTPUT_DIRECTORY = PROJECT_ROOT / "data"
 
-# --------------------------------------------------
-# Helpers
-# --------------------------------------------------
+OUTPUT_DIRECTORY.mkdir(
+    parents=True,
+    exist_ok=True,
+)
 
 
 def normalize(value):
@@ -26,318 +54,27 @@ def normalize(value):
     )
 
 
-def print_json(value):
-    print(
-        json.dumps(
-            value,
-            indent=2,
-            ensure_ascii=False,
-            default=str,
-        )
-    )
+def clean_error(error):
+    return str(error).split("\n")[0][:300]
 
 
-def get_object(profile, key):
-    value = profile.get(key, {})
-
-    if isinstance(value, dict):
-        return value
-
-    if isinstance(value, list):
-        for item in value:
-            if isinstance(item, dict):
-                return item
-
-    return {}
-
-
-def value_status(value):
-    if value is None:
-        return "MISSING"
-
-    if isinstance(value, str):
-        return "PRESENT" if value.strip() else "EMPTY"
-
-    if isinstance(value, list):
-        return f"LIST ({len(value)} items)"
-
-    if isinstance(value, dict):
-        return f"OBJECT ({len(value)} keys)"
-
-    return "PRESENT"
-
-
-# --------------------------------------------------
-# Profile Diagnostics
-# --------------------------------------------------
-
-
-def inspect_profile(profile):
-    """
-    Report available keys without printing
-    personal information or credentials.
-    """
-
-    sections = [
-        "personal_information",
-        "academic_information",
-        "education",
-        "work_conditions",
-        "employment_history",
-        "documents",
-    ]
-
-    result = {}
-
-    for section in sections:
-        value = profile.get(section)
-
-        if isinstance(value, dict):
-            result[section] = {key: value_status(item) for key, item in value.items()}
-
-        elif isinstance(value, list):
-            result[section] = {
-                "type": "list",
-                "count": len(value),
-                "records": [
-                    {key: value_status(item) for key, item in record.items()}
-                    for record in value
-                    if isinstance(record, dict)
-                ],
-            }
-
-        else:
-            result[section] = {"status": value_status(value)}
-
-    return result
-
-
-# --------------------------------------------------
-# Profile Mapping Diagnostics
-# --------------------------------------------------
-
-
-def inspect_profile_mappings(profile):
-    """
-    Check whether the current standard-field
-    answer function recognizes stored values.
-
-    Does not print the values themselves.
-    """
-
-    labels = [
-        "Legal First Name",
-        "Legal Middle Name",
-        "Legal Last Name",
-        "Preferred First Name",
-        "Email Address",
-        "Primary Phone",
-        "Alternative Phone",
-        "Address line 1",
-        "Address line 2",
-        "City",
-        "Postal Zip Code",
-        "Country of Residence",
-        "Province/State",
-        "School",
-        "Major",
-        "Degree",
-        "Willing to Relocate",
-    ]
-
-    results = []
-
-    for label in labels:
-        try:
-            answer = find_standard_answer(
-                label,
-                profile,
-            )
-
-            results.append(
-                {
-                    "field": label,
-                    "answer_available": answer is not None,
-                    "status": ("MAPPED" if answer is not None else "NO MAPPED VALUE"),
-                }
-            )
-
-        except Exception as error:
-            results.append(
-                {
-                    "field": label,
-                    "status": "ERROR",
-                    "error": type(error).__name__,
-                }
-            )
-
-    return results
-
-
-# --------------------------------------------------
-# Document Diagnostics
-# --------------------------------------------------
-
-
-def inspect_documents(profile):
-    """
-    Check document paths and generated PDFs.
-
-    Does not generate or upload documents.
-    """
-
-    documents = get_object(
-        profile,
-        "documents",
-    )
-
-    result = {}
-
-    for key in [
-        "resume",
-        "cover_letter",
-        "transcript",
-    ]:
-        value = documents.get(key)
-
-        if not value:
-            result[key] = {
-                "configured": False,
-                "exists": False,
-            }
-            continue
-
-        path = Path(value)
-
-        if not path.is_absolute():
-            path = PROJECT_ROOT / path
-
-        path = path.resolve()
-
-        result[key] = {
-            "configured": True,
-            "exists": path.is_file(),
-            "extension": path.suffix.lower(),
-            "path": str(path),
+def add_result(results, name, status, reason, **details):
+    results.append(
+        {
+            "test": name,
+            "status": status,
+            "reason": reason,
+            **details,
         }
-
-    output_directory = PROJECT_ROOT / "data" / "cover_letters"
-
-    generated = []
-
-    if output_directory.is_dir():
-        generated = sorted(
-            output_directory.glob("*.pdf"),
-            key=lambda path: path.stat().st_mtime,
-            reverse=True,
-        )
-
-    result["generated_cover_letters"] = {
-        "directory": str(output_directory),
-        "directory_exists": output_directory.is_dir(),
-        "count": len(generated),
-        "recent_files": [
-            {
-                "name": path.name,
-                "path": str(path),
-                "size_bytes": path.stat().st_size,
-            }
-            for path in generated[:10]
-        ],
-    }
-
-    return result
+    )
 
 
-# --------------------------------------------------
-# Playwright Label Diagnostics
-# --------------------------------------------------
-
-
-async def inspect_label_matching(page):
+async def inspect_dom(page):
     """
-    Compare exact Playwright label matching
-    against actual controls.
+    Inspect the actual rendered interface.
 
-    Does not modify any fields.
-    """
-
-    labels = [
-        "Legal First Name",
-        "Legal Last Name",
-        "Preferred First Name",
-        "Email Address",
-        "Primary Phone",
-        "Address line 1",
-        "City",
-        "Postal Zip Code",
-        "Country of Residence",
-        "Province/State",
-        "School",
-        "Major",
-        "Degree",
-        "Company Name",
-        "Title",
-        "From Date",
-        "End Date",
-        "Willing to Relocate",
-    ]
-
-    results = []
-
-    for label in labels:
-        try:
-            locator = page.get_by_label(
-                label,
-                exact=True,
-            )
-
-            count = await locator.count()
-
-            visible = 0
-
-            for index in range(count):
-                if await locator.nth(index).is_visible():
-                    visible += 1
-
-            results.append(
-                {
-                    "label": label,
-                    "matches": count,
-                    "visible_matches": visible,
-                    "status": (
-                        "NOT FOUND"
-                        if count == 0
-                        else "MULTIPLE MATCHES" if count > 1 else "FOUND"
-                    ),
-                }
-            )
-
-        except Exception as error:
-            results.append(
-                {
-                    "label": label,
-                    "status": "ERROR",
-                    "error": type(error).__name__,
-                }
-            )
-
-    return results
-
-
-# --------------------------------------------------
-# Page Structure Diagnostics
-# --------------------------------------------------
-
-
-async def inspect_page_structure(page):
-    """
-    Inspect the structure of SAP form controls.
-
-    No clicks or field modifications.
-
-    Existing values are represented only
-    as empty/non-empty booleans.
+    Do not rely on SAP-specific element IDs.
+    Do not retrieve personal field values.
     """
 
     return await page.evaluate(r"""
@@ -350,8 +87,8 @@ async def inspect_page_structure(page):
             const visible = element => {
                 if (!element) return false;
 
-                const rect = element.getBoundingClientRect();
                 const style = getComputedStyle(element);
+                const rect = element.getBoundingClientRect();
 
                 return (
                     rect.width > 0 &&
@@ -361,362 +98,762 @@ async def inspect_page_structure(page):
                 );
             };
 
-            const info = element => {
+            const describe = element => {
                 if (!element) return null;
+
+                const rect = element.getBoundingClientRect();
 
                 return {
                     tag: element.tagName.toLowerCase(),
                     id: element.id || null,
                     className:
                         typeof element.className === "string"
-                            ? element.className.slice(0, 150)
+                            ? element.className.slice(0, 200)
                             : null,
+                    text: clean(
+                        element.innerText ||
+                        element.getAttribute("aria-label") ||
+                        element.getAttribute("title")
+                    ).slice(0, 250),
                     role: element.getAttribute("role"),
-                    ariaLabel:
-                        element.getAttribute("aria-label"),
-                    ariaControls:
-                        element.getAttribute("aria-controls"),
-                    visible: visible(element)
+                    ariaLabel: element.getAttribute("aria-label"),
+                    ariaControls: element.getAttribute("aria-controls"),
+                    ariaExpanded: element.getAttribute("aria-expanded"),
+                    ariaHaspopup: element.getAttribute("aria-haspopup"),
+                    type: element.getAttribute("type"),
+                    htmlFor: element.getAttribute("for"),
+                    visible: visible(element),
+                    disabled: Boolean(element.disabled),
+                    readOnly: Boolean(element.readOnly),
+                    populated: Boolean(
+                        "value" in element &&
+                        String(element.value || "").trim()
+                    ),
+                    bounds: {
+                        x: Math.round(rect.x),
+                        y: Math.round(rect.y),
+                        width: Math.round(rect.width),
+                        height: Math.round(rect.height)
+                    }
                 };
             };
 
-            const fieldLabels = [
-                "Legal First Name",
-                "Legal Last Name",
-                "Preferred First Name",
-                "Email Address",
-                "Primary Phone",
-                "Address line 1",
-                "City",
-                "Postal Zip Code",
-                "Country of Residence",
-                "Province/State",
-                "School",
-                "Major",
-                "Degree",
-                "Company Name",
-                "Title",
-                "From Date",
-                "End Date",
-                "Willing to Relocate",
-                "Location Desired"
-            ];
-
-            // ----------------------------------
-            // Field Structure
-            // ----------------------------------
-
-            const controls = [
+            const sections = [
                 ...document.querySelectorAll(
-                    "input, textarea, select, [role='combobox']"
+                    ".rcmFormSection"
                 )
-            ];
-
-            const fields = [];
-
-            for (const label of fieldLabels) {
-                const matchingControls = controls.filter(
-                    element => {
-                        const aria = clean(
-                            element.getAttribute("aria-label")
-                        );
-
-                        const labels = element.labels
-                            ? [...element.labels]
-                                .map(item => clean(item.innerText))
-                                .join(" ")
-                            : "";
-
-                        return (
-                            aria.toLowerCase() === label.toLowerCase() ||
-                            labels.toLowerCase() === label.toLowerCase()
-                        );
-                    }
+            ].map(section => {
+                const heading = section.querySelector(
+                    "h2.rcmFormSectionTitle"
                 );
-
-                const matchingLabels = [
-                    ...document.querySelectorAll("label")
-                ].filter(
-                    element =>
-                        clean(element.innerText)
-                            .replace(/^\*/, "")
-                            .trim()
-                            .toLowerCase() === label.toLowerCase()
-                );
-
-                fields.push({
-                    label,
-                    controlCount: matchingControls.length,
-                    controls: matchingControls.map(
-                        element => ({
-                            element: info(element),
-                            type:
-                                element.getAttribute("type"),
-                            required:
-                                element.required === true ||
-                                element.getAttribute(
-                                    "aria-required"
-                                ) === "true",
-                            hasExistingValue:
-                                Boolean(
-                                    element.value &&
-                                    String(element.value).trim()
-                                ),
-                            readOnly:
-                                element.readOnly === true,
-                            parent: info(
-                                element.parentElement
-                            )
-                        })
-                    ),
-                    labelCount: matchingLabels.length,
-                    labels: matchingLabels.map(
-                        element => ({
-                            element: info(element),
-                            htmlFor:
-                                element.getAttribute("for"),
-                            parent: info(
-                                element.parentElement
-                            )
-                        })
-                    )
-                });
-            }
-
-            // ----------------------------------
-            // Add Controls
-            // ----------------------------------
-
-            const addControls = [
-                ...document.querySelectorAll(
-                    "a, button, [role='button']"
-                )
-            ]
-            .filter(
-                element =>
-                    /^add$/i.test(
-                        clean(element.innerText)
-                    )
-            )
-            .map(element => {
-                const ancestors = [];
-
-                let current = element.parentElement;
-
-                for (
-                    let index = 0;
-                    index < 6 && current;
-                    index++
-                ) {
-                    ancestors.push(info(current));
-                    current = current.parentElement;
-                }
 
                 return {
-                    element: info(element),
-                    ancestors
+                    heading: clean(heading?.innerText),
+                    headingElement: describe(heading),
+                    sectionElement: describe(section),
+                    visibleControls: [
+                        ...section.querySelectorAll(
+                            "input, textarea, select, " +
+                            "button, a, [role='button'], " +
+                            "[role='combobox']"
+                        )
+                    ]
+                    .filter(visible)
+                    .map(describe),
+                    labels: [
+                        ...section.querySelectorAll("label")
+                    ].map(label => ({
+                        text: clean(label.innerText),
+                        element: describe(label),
+                        target: label.htmlFor
+                            ? describe(
+                                document.getElementById(
+                                    label.htmlFor
+                                )
+                            )
+                            : null
+                    }))
                 };
             });
 
-            // ----------------------------------
-            // Repeatable Sections
-            // ----------------------------------
-
-            const sectionNames = [
-                "External Work Experience",
-                "Formal Education",
-                "Geographic Mobility",
-                "Professional Memberships",
-                "Certifications/Licenses"
-            ];
-
-            const repeatableSections = [];
-
-            for (const name of sectionNames) {
-                const headings = [
-                    ...document.querySelectorAll(
-                        "h1, h2, h3, h4, " +
-                        "[class*='header'], " +
-                        "[class*='Header']"
-                    )
-                ];
-
-                const matching = headings.filter(
-                    element =>
-                        clean(element.innerText)
-                            .toLowerCase() === name.toLowerCase()
-                );
-
-                repeatableSections.push({
-                    name,
-                    headings: matching.map(
-                        heading => ({
-                            heading: info(heading),
-                            parent: info(
-                                heading.parentElement
-                            ),
-                            grandparent: info(
-                                heading.parentElement
-                                    ?.parentElement
-                            )
-                        })
-                    )
-                });
-            }
-
-            // ----------------------------------
-            // Date Controls
-            // ----------------------------------
-
-            const dateControls = controls.filter(
-                element => {
-                    const label = clean(
-                        element.getAttribute("aria-label")
-                    );
-
-                    return (
-                        /date/i.test(label) ||
-                        element.type === "date"
-                    );
-                }
-            ).map(
-                element => ({
-                    element: info(element),
-                    type:
-                        element.getAttribute("type"),
-                    hasExistingValue:
-                        Boolean(
-                            element.value &&
-                            String(element.value).trim()
-                        ),
-                    readOnly:
-                        element.readOnly === true,
-                    parent: info(
-                        element.parentElement
-                    )
-                })
-            );
-
-            // ----------------------------------
-            // Upload Controls
-            // ----------------------------------
-
-            const uploadControls = [
+            const interactive = [
                 ...document.querySelectorAll(
-                    "a, button, [role='button'], " +
-                    "input[type='file'], " +
-                    "[title], [aria-label]"
+                    "button, a, input, select, textarea, " +
+                    "[role='button'], [role='combobox'], " +
+                    "[role='option'], [role='listbox'], " +
+                    "[tabindex], [onclick], " +
+                    ".attachmentBtn"
                 )
             ]
-            .filter(element => {
-                const text = clean(
-                    element.innerText ||
-                    element.getAttribute("aria-label") ||
-                    element.getAttribute("title")
-                );
+            .filter(visible)
+            .map(describe);
 
-                return (
-                    text.length < 150 &&
-                    /add a document|resume\/cv|cover letter|upload from device/i
-                        .test(text)
-                );
-            })
-            .map(element => ({
-                text: clean(
-                    element.innerText ||
-                    element.getAttribute("aria-label") ||
-                    element.getAttribute("title")
-                ).slice(0, 150),
-                element: info(element),
-                parent: info(
-                    element.parentElement
-                ),
-                grandparent: info(
-                    element.parentElement
-                        ?.parentElement
+            const questions = [
+                ...document.querySelectorAll(
+                    ".rcmFormQuestionLabel"
                 )
+            ].map(element => ({
+                text: clean(element.innerText),
+                element: describe(element),
+                parent: describe(element.parentElement)
             }));
 
             return {
-                fields,
-                addControls,
-                repeatableSections,
-                dateControls,
-                uploadControls
+                title: document.title,
+                sections,
+                interactive,
+                questions,
+                frameCount:
+                    document.querySelectorAll("iframe").length
             };
         }
         """)
 
 
-# --------------------------------------------------
-# Main Diagnostic
-# --------------------------------------------------
+async def accessibility_snapshot(page):
+    """
+    Capture the accessibility representation.
+
+    If unsupported, report UNKNOWN instead of
+    pretending that the accessibility tree is empty.
+    """
+
+    try:
+        snapshot = await page.locator("body").aria_snapshot()
+
+        return {
+            "status": "PASS",
+            "snapshot": snapshot,
+        }
+
+    except Exception as error:
+        return {
+            "status": "UNKNOWN",
+            "reason": clean_error(error),
+        }
+
+
+async def inspect_frames(page):
+    frames = []
+
+    for frame in page.frames:
+        try:
+            frames.append(
+                {
+                    "name": frame.name,
+                    "url": frame.url,
+                    "is_main": frame == page.main_frame,
+                    "body_available": (await frame.locator("body").count()) > 0,
+                }
+            )
+
+        except Exception as error:
+            frames.append(
+                {
+                    "status": "UNKNOWN",
+                    "reason": clean_error(error),
+                }
+            )
+
+    return frames
+
+
+async def inspect_sections(page, results):
+    """
+    Discover and expand sections using their
+    displayed titles.
+    """
+
+    initial = await inspect_dom(page)
+
+    names = []
+
+    for section in initial["sections"]:
+        name = section["heading"]
+
+        if name and name not in names:
+            names.append(name)
+
+    for name in names:
+        test_name = f"Section: {name}"
+
+        try:
+            section = page.locator(".rcmFormSection").filter(
+                has=page.locator(
+                    "h2.rcmFormSectionTitle",
+                    has_text=name,
+                )
+            )
+
+            if await section.count() != 1:
+                add_result(
+                    results,
+                    test_name,
+                    "UNKNOWN",
+                    "Section not uniquely identified",
+                    matches=await section.count(),
+                )
+                continue
+
+            before = await section.locator(
+                "input:visible, " "textarea:visible, " "select:visible"
+            ).count()
+
+            if before > 0:
+                add_result(
+                    results,
+                    test_name,
+                    "PASS",
+                    "Section already expanded",
+                    visible_before=before,
+                )
+                continue
+
+            heading = section.locator("h2.rcmFormSectionTitle")
+
+            if await heading.count() != 1:
+                add_result(
+                    results,
+                    test_name,
+                    "UNKNOWN",
+                    "Heading not uniquely identified",
+                )
+                continue
+
+            try:
+                await heading.click(timeout=4000)
+
+            except Exception as error:
+                add_result(
+                    results,
+                    test_name,
+                    "UNKNOWN",
+                    "Heading click unavailable",
+                    error=clean_error(error),
+                )
+                continue
+
+            await page.wait_for_timeout(500)
+
+            after = await section.locator(
+                "input:visible, " "textarea:visible, " "select:visible"
+            ).count()
+
+            add_result(
+                results,
+                test_name,
+                "PASS" if after > before else "UNKNOWN",
+                (
+                    "Visible controls increased"
+                    if after > before
+                    else "No increase in visible form controls"
+                ),
+                visible_before=before,
+                visible_after=after,
+            )
+
+        except Exception as error:
+            add_result(
+                results,
+                test_name,
+                "UNKNOWN",
+                clean_error(error),
+            )
+
+
+async def inspect_dropdowns(page, results):
+    """
+    Discover comboboxes by accessible role.
+
+    Open each visible combobox and record what
+    actually appears.
+
+    Do not select an option or change its value.
+    """
+
+    comboboxes = page.get_by_role("combobox")
+
+    count = await comboboxes.count()
+
+    for index in range(count):
+        test_name = f"Combobox {index + 1}"
+
+        try:
+            box = comboboxes.nth(index)
+
+            if not await box.is_visible():
+                continue
+
+            before = await box.evaluate("""element => ({
+                    ariaLabel: element.getAttribute("aria-label"),
+                    ariaControls: element.getAttribute("aria-controls"),
+                    ariaExpanded: element.getAttribute("aria-expanded"),
+                    populated: Boolean(element.value)
+                })""")
+
+            name = before.get("ariaLabel") or test_name
+
+            before_dom = await inspect_dom(page)
+
+            try:
+                await box.click(timeout=4000)
+
+            except Exception as error:
+                add_result(
+                    results,
+                    f"Dropdown: {name}",
+                    "UNKNOWN",
+                    "Click unsuccessful",
+                    error=clean_error(error),
+                    before=before,
+                )
+                continue
+
+            await page.wait_for_timeout(500)
+
+            after = await box.evaluate("""element => ({
+                    ariaLabel: element.getAttribute("aria-label"),
+                    ariaControls: element.getAttribute("aria-controls"),
+                    ariaExpanded: element.getAttribute("aria-expanded"),
+                    populated: Boolean(element.value)
+                })""")
+
+            after_dom = await inspect_dom(page)
+
+            visible_options = [
+                item
+                for item in after_dom["interactive"]
+                if item.get("role") == "option"
+            ]
+
+            visible_listboxes = [
+                item
+                for item in after_dom["interactive"]
+                if item.get("role") == "listbox"
+            ]
+
+            opened = (
+                after.get("ariaExpanded") == "true"
+                or len(visible_options) > 0
+                or len(visible_listboxes) > 0
+            )
+
+            add_result(
+                results,
+                f"Dropdown: {name}",
+                "PASS" if opened else "UNKNOWN",
+                (
+                    "Dropdown opening observed"
+                    if opened
+                    else "Click occurred but opening not confirmed"
+                ),
+                before=before,
+                after=after,
+                visible_options=visible_options,
+                visible_listboxes=visible_listboxes,
+                interactive_before=len(before_dom["interactive"]),
+                interactive_after=len(after_dom["interactive"]),
+            )
+
+            try:
+                await box.press("Escape", timeout=2000)
+
+            except Exception:
+                pass
+
+        except Exception as error:
+            add_result(
+                results,
+                test_name,
+                "UNKNOWN",
+                clean_error(error),
+            )
+
+
+async def inspect_add_controls(page, results):
+    """
+    Investigate Add controls inside repeatable sections.
+
+    The program must not assume Add is a button.
+    """
+
+    target_sections = [
+        "External Work Experience",
+        "Geographic Mobility",
+        "Formal Education",
+    ]
+
+    for name in target_sections:
+        test_name = f"Add control: {name}"
+
+        try:
+            section = page.locator(".rcmFormSection").filter(
+                has=page.locator(
+                    "h2.rcmFormSectionTitle",
+                    has_text=name,
+                )
+            )
+
+            if await section.count() != 1:
+                add_result(
+                    results,
+                    test_name,
+                    "UNKNOWN",
+                    "Section unavailable",
+                )
+                continue
+
+            before_dom = await inspect_dom(page)
+
+            candidates = section.locator(
+                "button, a, [role='button'], " "[tabindex], [onclick]"
+            )
+
+            matches = []
+
+            for index in range(await candidates.count()):
+                candidate = candidates.nth(index)
+
+                if not await candidate.is_visible():
+                    continue
+
+                description = await candidate.evaluate("""element => ({
+                        tag: element.tagName.toLowerCase(),
+                        text: (
+                            element.innerText ||
+                            element.getAttribute("aria-label") ||
+                            element.getAttribute("title") ||
+                            ""
+                        ).trim(),
+                        role: element.getAttribute("role"),
+                        className: element.className
+                    })""")
+
+                if normalize(description["text"]) == "add":
+                    matches.append(
+                        {
+                            "locator": candidate,
+                            "description": description,
+                        }
+                    )
+
+            if len(matches) != 1:
+                add_result(
+                    results,
+                    test_name,
+                    "UNKNOWN",
+                    "Visible Add control not uniquely identified",
+                    candidates=[item["description"] for item in matches],
+                    all_visible_controls=(
+                        next(
+                            (
+                                item["visibleControls"]
+                                for item in before_dom["sections"]
+                                if item["heading"] == name
+                            ),
+                            [],
+                        )
+                    ),
+                )
+                continue
+
+            before_count = await section.locator("input, textarea, select").count()
+
+            try:
+                await matches[0]["locator"].click(timeout=4000)
+
+            except Exception as error:
+                add_result(
+                    results,
+                    test_name,
+                    "UNKNOWN",
+                    "Add click unsuccessful",
+                    error=clean_error(error),
+                )
+                continue
+
+            await page.wait_for_timeout(600)
+
+            after_count = await section.locator("input, textarea, select").count()
+
+            after_dom = await inspect_dom(page)
+
+            created = after_count > before_count
+
+            add_result(
+                results,
+                test_name,
+                "PASS" if created else "UNKNOWN",
+                (
+                    "Additional form controls appeared"
+                    if created
+                    else "No additional controls confirmed"
+                ),
+                before_count=before_count,
+                after_count=after_count,
+                clicked_control=matches[0]["description"],
+                section_after=next(
+                    (item for item in after_dom["sections"] if item["heading"] == name),
+                    None,
+                ),
+            )
+
+        except Exception as error:
+            add_result(
+                results,
+                test_name,
+                "UNKNOWN",
+                clean_error(error),
+            )
+
+
+async def inspect_upload(page, results):
+    """
+    Investigate the visible document interface.
+
+    Does not select or upload a file.
+    """
+
+    test_name = "Document upload"
+
+    try:
+        section = page.locator(".rcmFormSection").filter(
+            has=page.locator(
+                "h2.rcmFormSectionTitle",
+                has_text="My Documents",
+            )
+        )
+
+        if await section.count() != 1:
+            add_result(
+                results,
+                test_name,
+                "UNKNOWN",
+                "My Documents section unavailable",
+            )
+            return
+
+        before = await inspect_dom(page)
+
+        controls = section.locator(
+            "button, a, [role='button'], " ".attachmentBtn, [tabindex]"
+        )
+
+        candidates = []
+
+        for index in range(await controls.count()):
+            control = controls.nth(index)
+
+            if not await control.is_visible():
+                continue
+
+            description = await control.evaluate("""element => ({
+                    tag: element.tagName.toLowerCase(),
+                    text: (
+                        element.innerText ||
+                        element.getAttribute("aria-label") ||
+                        element.getAttribute("title") ||
+                        ""
+                    ).trim(),
+                    className: element.className,
+                    role: element.getAttribute("role")
+                })""")
+
+            candidates.append(
+                {
+                    "locator": control,
+                    "description": description,
+                }
+            )
+
+        upload_candidates = [
+            item
+            for item in candidates
+            if (
+                "attachmentBtn" in str(item["description"]["className"])
+                or "document" in normalize(item["description"]["text"])
+                or "upload" in normalize(item["description"]["text"])
+            )
+        ]
+
+        if len(upload_candidates) != 1:
+            add_result(
+                results,
+                test_name,
+                "UNKNOWN",
+                "Upload trigger not uniquely identified",
+                candidates=[item["description"] for item in candidates],
+            )
+            return
+
+        try:
+            await upload_candidates[0]["locator"].click(timeout=4000)
+
+        except Exception as error:
+            add_result(
+                results,
+                test_name,
+                "UNKNOWN",
+                "Upload trigger click unsuccessful",
+                error=clean_error(error),
+            )
+            return
+
+        await page.wait_for_timeout(500)
+
+        after = await inspect_dom(page)
+
+        upload_options = [
+            item
+            for item in after["interactive"]
+            if (
+                "upload" in normalize(item["text"])
+                or "device" in normalize(item["text"])
+                or item["type"] == "file"
+            )
+        ]
+
+        add_result(
+            results,
+            test_name,
+            "PASS" if upload_options else "UNKNOWN",
+            (
+                "Upload-related controls observed"
+                if upload_options
+                else "Upload interface not confirmed"
+            ),
+            clicked_control=upload_candidates[0]["description"],
+            upload_options=upload_options,
+            interactive_before=len(before["interactive"]),
+            interactive_after=len(after["interactive"]),
+        )
+
+    except Exception as error:
+        add_result(
+            results,
+            test_name,
+            "UNKNOWN",
+            clean_error(error),
+        )
 
 
 async def diagnose_sapsf(page, profile):
     """
-    Diagnose current SAP form-completion failures.
+    One comprehensive SAP interface discovery run.
 
-    Does not modify the application.
+    Never submits an application.
     """
 
     print("\n" + "=" * 60)
-    print("SAP SUCCESSFACTORS FAILURE DIAGNOSTIC")
+    print("ARTEMIS SAP ACCESSIBILITY DIAGNOSTIC")
     print("=" * 60)
 
-    print("\n1. PROFILE STRUCTURE")
-    print("--------------------")
-    print_json(inspect_profile(profile))
+    results = []
 
-    print("\n2. PROFILE FIELD MAPPINGS")
-    print("-------------------------")
-    mappings = inspect_profile_mappings(profile)
-    print_json(mappings)
-
-    print("\n3. DOCUMENT PATHS")
-    print("-----------------")
-    print_json(inspect_documents(profile))
-
-    print("\n4. PLAYWRIGHT LABEL MATCHING")
-    print("----------------------------")
-    labels = await inspect_label_matching(page)
-    print_json(labels)
-
-    print("\n5. ACTUAL PAGE STRUCTURE")
-    print("------------------------")
-    structure = await inspect_page_structure(page)
-    print_json(structure)
-
-    print("\n6. DIAGNOSTIC SUMMARY")
-    print("---------------------")
-
-    summary = {
-        "employment_records": (
-            len(profile.get("employment_history", []))
-            if isinstance(
-                profile.get("employment_history"),
-                list,
-            )
-            else 0
-        ),
-        "profile_mapping_failures": [
-            item["field"] for item in mappings if item.get("status") != "MAPPED"
-        ],
-        "playwright_label_failures": [
-            item["label"] for item in labels if item.get("status") != "FOUND"
-        ],
-        "add_controls_found": len(structure["addControls"]),
-        "repeatable_sections_found": len(structure["repeatableSections"]),
-        "date_controls_found": len(structure["dateControls"]),
-        "upload_controls_found": len(structure["uploadControls"]),
+    report = {
+        "diagnostic": "SAP Accessibility Discovery",
+        "timestamp": datetime.now().isoformat(),
+        "submission": "NOT ATTEMPTED",
+        "save": "NOT ATTEMPTED",
+        "upload": "NOT ATTEMPTED",
+        "tests": results,
     }
 
-    print_json(summary)
+    print("\nInspecting initial interface...")
 
-    print("\nNo application fields were modified.")
-    print("No documents were uploaded.")
-    print("No application was submitted.")
+    try:
+        report["initial_dom"] = await inspect_dom(page)
+
+    except Exception as error:
+        report["initial_dom_error"] = clean_error(error)
+
+    print("Inspecting frames...")
+
+    report["frames"] = await inspect_frames(page)
+
+    print("Inspecting accessibility tree...")
+
+    report["initial_accessibility"] = await accessibility_snapshot(page)
+
+    print("Testing section expansion...")
+
+    await inspect_sections(page, results)
+
+    print("Inspecting expanded interface...")
+
+    try:
+        report["expanded_dom"] = await inspect_dom(page)
+
+    except Exception as error:
+        report["expanded_dom_error"] = clean_error(error)
+
+    report["expanded_accessibility"] = await accessibility_snapshot(page)
+
+    print("Testing dropdown opening...")
+
+    await inspect_dropdowns(page, results)
+
+    print("Testing repeatable sections...")
+
+    await inspect_add_controls(page, results)
+
+    print("Inspecting document upload interface...")
+
+    await inspect_upload(page, results)
+
+    print("Capturing final interface...")
+
+    try:
+        report["final_dom"] = await inspect_dom(page)
+
+    except Exception as error:
+        report["final_dom_error"] = clean_error(error)
+
+    report["final_accessibility"] = await accessibility_snapshot(page)
+
+    report["PASS"] = sum(item["status"] == "PASS" for item in results)
+
+    report["FAIL"] = sum(item["status"] == "FAIL" for item in results)
+
+    report["UNKNOWN"] = sum(item["status"] == "UNKNOWN" for item in results)
+
+    output_path = OUTPUT_DIRECTORY / "sapsf_accessibility_diagnostic.json"
+
+    try:
+        output_path.write_text(
+            json.dumps(
+                report,
+                indent=2,
+                ensure_ascii=False,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+
+        print(f"\nDetailed report saved: {output_path}")
+
+    except Exception as error:
+        print(
+            "Could not save detailed report:",
+            clean_error(error),
+        )
+
+    print("\n" + "=" * 60)
+    print("DIAGNOSTIC RESULTS")
+    print("=" * 60)
+
+    for item in results:
+        print(f"[{item['status']}] " f"{item['test']}: " f"{item['reason']}")
+
+    print("\nSUMMARY")
+    print(f"PASS: {report['PASS']}")
+    print(f"FAIL: {report['FAIL']}")
+    print(f"UNKNOWN: {report['UNKNOWN']}")
+
+    print("\nSUBMISSION: NOT ATTEMPTED")
+    print("SAVE: NOT ATTEMPTED")
+    print("UPLOAD: NOT ATTEMPTED")
 
     print("=" * 60)
 
-    return summary
+    return report

@@ -7,6 +7,7 @@ from automation.platforms.sapsf_answers import (
 from automation.platforms.sapsf_fields import (
     locate_field,
     fill_field,
+    normalize,
 )
 
 
@@ -22,7 +23,7 @@ def text(value):
 
 async def get_section(page, name):
     """
-    SAP section headings live inside .rcmFormSection.
+    Identify a section by its visible title.
     """
 
     sections = page.locator(".rcmFormSection")
@@ -39,7 +40,7 @@ async def get_section(page, name):
 
         title = (await heading.inner_text()).strip()
 
-        if title.lower() == name.lower():
+        if normalize(title) == normalize(name):
             matches.append(section)
 
     return matches[0] if len(matches) == 1 else None
@@ -47,36 +48,42 @@ async def get_section(page, name):
 
 async def expand_section(section):
     """
-    Expand a collapsed section through its header.
+    Expand through the actual accessible button,
+    not the decorative heading.
     """
 
     if section is None:
         return False
 
-    heading = section.locator("h2.rcmFormSectionTitle")
+    try:
+        heading = section.locator("h2.rcmFormSectionTitle")
 
-    if await heading.count() != 1:
-        return False
+        if await heading.count() != 1:
+            return False
 
-    # Check whether controls are already visible.
-    controls = section.locator("input, textarea, select")
+        name = (await heading.inner_text()).strip()
 
-    for index in range(await controls.count()):
-        if await controls.nth(index).is_visible():
+        button = section.get_by_role(
+            "button",
+            name=name,
+            exact=True,
+        )
+
+        if await button.count() != 1:
+            return False
+
+        expanded = await button.get_attribute("aria-expanded")
+
+        if expanded == "true":
             return True
 
-    try:
-        header = heading.locator("..")
+        await button.click(timeout=5000)
 
-        await header.click(timeout=4000)
+        await section.page.wait_for_timeout(400)
 
-        await section.page.wait_for_timeout(350)
+        expanded = await button.get_attribute("aria-expanded")
 
-        for index in range(await controls.count()):
-            if await controls.nth(index).is_visible():
-                return True
-
-        return False
+        return expanded == "true"
 
     except Exception:
         return False
@@ -96,10 +103,13 @@ async def fill_labeled(
         report["skipped_questions"].append(f"{name}: No stored value")
         return
 
-    field = await locate_field(scope, label)
+    field = await locate_field(
+        scope,
+        label,
+    )
 
     if field is None:
-        report["attention_fields"].append(f"{name}: Input not found")
+        report["attention_fields"].append(f"{name}: Field not identified")
         return
 
     success, reason = await fill_field(
@@ -110,6 +120,7 @@ async def fill_labeled(
 
     if success:
         report["filled_fields"].append(name)
+
     else:
         report["attention_fields"].append(f"{name}: {reason}")
 
@@ -139,20 +150,24 @@ async def fill_standard_fields(page, profile, report):
     }
 
     for section_name, labels in sections.items():
-        section = await get_section(page, section_name)
+        section = await get_section(
+            page,
+            section_name,
+        )
 
         if section is None:
             report["attention_fields"].append(f"{section_name}: Section not found")
             continue
 
         if not await expand_section(section):
-            report["attention_fields"].append(
-                f"{section_name}: Could not expand section"
-            )
+            report["attention_fields"].append(f"{section_name}: Expansion not verified")
             continue
 
         for label in labels:
-            value = find_standard_answer(label, profile)
+            value = find_standard_answer(
+                label,
+                profile,
+            )
 
             await fill_labeled(
                 page,
@@ -165,51 +180,153 @@ async def fill_standard_fields(page, profile, report):
 
 async def find_add_control(section):
     """
-    Find an Add control within the correct section.
-    Includes non-button elements used by SAP.
+    Find an Add control using its accessible name.
+
+    The recording established names such as:
+    Add External Work Experience
+    Add Geographic Mobility
     """
 
-    candidates = section.locator("a, button, [role='button'], " "[onclick], [tabindex]")
+    if section is None:
+        return None
 
-    matches = []
+    try:
+        heading = section.locator("h2.rcmFormSectionTitle")
 
-    for index in range(await candidates.count()):
-        item = candidates.nth(index)
+        if await heading.count() != 1:
+            return None
 
-        if not await item.is_visible():
-            continue
+        section_name = (await heading.inner_text()).strip()
 
-        label = await item.evaluate("""
-            element => (
-                element.innerText ||
-                element.getAttribute("aria-label") ||
-                element.getAttribute("title") ||
-                ""
-            ).trim()
-            """)
+        buttons = section.get_by_role("button")
 
-        if label.lower() == "add":
-            matches.append(item)
+        matches = []
 
-    return matches[0] if len(matches) == 1 else None
+        for index in range(await buttons.count()):
+            button = buttons.nth(index)
+
+            if not await button.is_visible():
+                continue
+
+            name = await button.get_attribute("aria-label")
+
+            if not name:
+                name = await button.inner_text()
+
+            normalized = normalize(name)
+
+            expected = normalize(f"Add {section_name}")
+
+            if expected in normalized:
+                matches.append(button)
+
+        if len(matches) == 1:
+            return matches[0]
+
+    except Exception:
+        pass
+
+    return None
 
 
 async def add_entry(section):
+    """
+    Click Add and verify that the section changed.
+
+    A click alone is not proof of success.
+    """
+
     button = await find_add_control(section)
 
     if button is None:
-        return False, "Add control not found"
+        return False, "Add control not identified"
 
     try:
-        await button.click(timeout=4000)
-        return True, "Add clicked"
+        before = await section.locator("input, textarea, select").count()
+
+        await button.click(timeout=5000)
+
+        await section.page.wait_for_timeout(500)
+
+        after = await section.locator("input, textarea, select").count()
+
+        if after > before:
+            return True, "New controls detected"
+
+        return False, "No new controls detected"
 
     except Exception as error:
         return False, type(error).__name__
 
 
+async def get_repeated_field(section, label, index):
+    """
+    Identify repeated fields through accessible
+    names, then HTML label associations.
+    """
+
+    candidates = [
+        section.get_by_role(
+            "textbox",
+            name=label,
+            exact=True,
+        ),
+        section.get_by_role(
+            "combobox",
+            name=label,
+            exact=True,
+        ),
+    ]
+
+    for locator in candidates:
+        try:
+            matches = []
+
+            for position in range(await locator.count()):
+                item = locator.nth(position)
+
+                if await item.is_visible():
+                    matches.append(item)
+
+            if len(matches) > index:
+                return matches[index]
+
+        except Exception:
+            continue
+
+    labels = section.locator("label.rcmFormFieldLabel")
+
+    matches = []
+
+    for position in range(await labels.count()):
+        item = labels.nth(position)
+
+        label_text = normalize((await item.inner_text()).lstrip("*"))
+
+        if label_text != normalize(label):
+            continue
+
+        target_id = await item.get_attribute("for")
+
+        if not target_id:
+            continue
+
+        field = section.locator(f'[id="{target_id}"]')
+
+        if await field.count() == 1:
+            matches.append(field)
+
+    if len(matches) > index:
+        return matches[index]
+
+    return None
+
+
 async def fill_employment_history(page, profile, report):
-    jobs = profile.get("employment_history", [])
+    jobs = profile.get(
+        "employment_history",
+        [],
+    )
 
     if not isinstance(jobs, list) or not jobs:
         return
@@ -223,24 +340,19 @@ async def fill_employment_history(page, profile, report):
         report["attention_fields"].append("Employment: Section not found")
         return
 
-    await expand_section(section)
+    if not await expand_section(section):
+        report["attention_fields"].append("Employment: Section expansion not verified")
+        return
 
-    company_fields = section.locator('input[id$="_txtFld"]')
+    async def record_count():
+        fields = section.get_by_role(
+            "textbox",
+            name="Company Name",
+        )
 
-    async def entry_count():
-        labels = section.locator("label.rcmFormFieldLabel")
+        return await fields.count()
 
-        count = 0
-
-        for index in range(await labels.count()):
-            label = labels.nth(index)
-
-            if (await label.inner_text()).strip().lstrip("*").strip() == "Company Name":
-                count += 1
-
-        return count
-
-    existing = await entry_count()
+    existing = await record_count()
 
     while existing < len(jobs):
         success, reason = await add_entry(section)
@@ -249,17 +361,19 @@ async def fill_employment_history(page, profile, report):
             report["attention_fields"].append(f"Employment: {reason}")
             break
 
-        new_count = await entry_count()
+        new_count = await record_count()
 
         if new_count <= existing:
-            report["attention_fields"].append(
-                "Employment: Add did not create a new entry"
-            )
+            report["attention_fields"].append("Employment: New record not verified")
             break
 
         existing = new_count
 
     for index, job in enumerate(jobs):
+        if not isinstance(job, dict):
+            report["attention_fields"].append(f"Employment {index + 1}: Invalid record")
+            continue
+
         mapping = {
             "Company Name": job.get("company"),
             "Title": job.get("job_title"),
@@ -268,38 +382,20 @@ async def fill_employment_history(page, profile, report):
         }
 
         for label, value in mapping.items():
-            labels = section.locator("label.rcmFormFieldLabel")
+            name = f"Employment {index + 1}: {label}"
 
-            matching = []
-
-            for position in range(await labels.count()):
-                item = labels.nth(position)
-
-                label_text = (await item.inner_text()).strip().lstrip("*").strip()
-
-                if label_text == label:
-                    matching.append(item)
-
-            if len(matching) <= index:
-                report["attention_fields"].append(
-                    f"Employment {index + 1}: {label} unavailable"
-                )
+            if value is None:
+                report["skipped_questions"].append(f"{name}: No stored value")
                 continue
 
-            target_id = await matching[index].get_attribute("for")
+            field = await get_repeated_field(
+                section,
+                label,
+                index,
+            )
 
-            if not target_id:
-                report["attention_fields"].append(
-                    f"Employment {index + 1}: Missing input association"
-                )
-                continue
-
-            field = section.locator(f'[id="{target_id}"]')
-
-            if await field.count() != 1:
-                report["attention_fields"].append(
-                    f"Employment {index + 1}: Input not unique"
-                )
+            if field is None:
+                report["attention_fields"].append(f"{name}: Field not identified")
                 continue
 
             success, reason = await fill_field(
@@ -308,15 +404,18 @@ async def fill_employment_history(page, profile, report):
                 text(value),
             )
 
-            name = f"Employment {index + 1}: {label}"
-
             if success:
                 report["filled_fields"].append(name)
+
             else:
                 report["attention_fields"].append(f"{name}: {reason}")
 
 
-async def fill_geographic_mobility(page, profile, report):
+async def fill_geographic_mobility(
+    page,
+    profile,
+    report,
+):
     section = await get_section(
         page,
         "Geographic Mobility",
@@ -326,9 +425,14 @@ async def fill_geographic_mobility(page, profile, report):
         report["attention_fields"].append("Geographic Mobility: Section not found")
         return
 
-    await expand_section(section)
+    if not await expand_section(section):
+        report["attention_fields"].append("Geographic Mobility: Expansion not verified")
+        return
 
-    conditions = profile.get("work_conditions", {})
+    conditions = profile.get(
+        "work_conditions",
+        {},
+    )
 
     if isinstance(conditions, list):
         conditions = conditions[0] if conditions else {}
@@ -338,6 +442,12 @@ async def fill_geographic_mobility(page, profile, report):
 
     value = conditions.get("willing_to_relocate")
 
+    if value is None:
+        report["skipped_questions"].append(
+            "Geographic Mobility: No stored relocation answer"
+        )
+        return
+
     field = await locate_field(
         section,
         "Willing to Relocate",
@@ -346,14 +456,19 @@ async def fill_geographic_mobility(page, profile, report):
     if field is None:
         success, reason = await add_entry(section)
 
-        if success:
-            field = await locate_field(
-                section,
-                "Willing to Relocate",
-            )
+        if not success:
+            report["attention_fields"].append(f"Geographic Mobility: {reason}")
+            return
+
+        field = await locate_field(
+            section,
+            "Willing to Relocate",
+        )
 
     if field is None:
-        report["attention_fields"].append("Geographic Mobility: Field unavailable")
+        report["attention_fields"].append(
+            "Geographic Mobility: Relocation field not identified"
+        )
         return
 
     success, reason = await fill_field(
@@ -364,5 +479,6 @@ async def fill_geographic_mobility(page, profile, report):
 
     if success:
         report["filled_fields"].append("Geographic Mobility: Willing to Relocate")
+
     else:
         report["attention_fields"].append(f"Geographic Mobility: {reason}")
