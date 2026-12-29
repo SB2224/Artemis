@@ -396,14 +396,10 @@ Development guidance: Start with the smallest working implementation. Prioritize
 
 Project Name: Artemis
 
-Development Environment
-Operating System: Windows
-IDE: Visual Studio Code
-Programming Language: Python 3.14
-Version Control: Git and GitHub
-Browser Automation: Playwright with Chromium
+Environment:
+Windows, VS Code, Python 3.14, Git/GitHub, Playwright with Chromium.
 
-Project Files
+Core Files:
 main.py
 automation/platform_detector.py
 automation/application_navigation.py
@@ -411,131 +407,70 @@ automation/cover_letter.py
 automation/platforms/greenhouse.py
 automation/platforms/sapsf.py
 automation/platforms/sapsf_answers.py
-automation/platforms/sapsf_fields.py
-automation/platforms/sapsf_sections.py
-automation/platforms/sapsf_documents.py
-automation/platforms/sapsf_diagnose.py
 config/profile_manager.py
 
-Additional resources:
-Centralized JSON profile, resume, cover letter template, and generated PDFs under data/cover_letters.
+Additional Resources:
+Centralized JSON profile, resume, cover letter template, and generated PDFs.
 
-Current Implementation Status
-Artemis accepts multiple application URLs and processes them sequentially.
-Platform detection recognizes Greenhouse, Lever, Workday, and SAP SuccessFactors.
-Greenhouse automation supports form completion, document uploads, and submission.
-Application answers use case-insensitive, AND-based keyword matching.
-Cover letters use company and position placeholders and are generated as PDFs.
+Current Functionality:
+- Accepts and sequentially processes multiple application URLs.
+- Detects Greenhouse, Lever, Workday, and SAP SuccessFactors.
+- Greenhouse automation supports form completion and submission.
+- Uses case-insensitive AND-based keyword matching for application answers.
+- Generates customized PDF cover letters.
 
-SAP SuccessFactors Development
-Initial navigation and login are working.
-SAP application submission remains disabled.
+SAP SuccessFactors Status:
+- Navigation, login, and form detection work.
+- Personal information and school name are populated successfully.
+- Creates all three employment records and fills company names and titles.
+- SAP submission remains disabled.
 
-Existing SAP form completion is unreliable, particularly:
-- Custom dropdowns.
-- Employment records.
-- Geographic mobility.
-- Education and date controls.
-- Document uploads.
+Remaining Problems:
+- Country, Major, Degree, and relocation dropdown selections.
+- Employment and education dates.
+- Resume and cover letter uploads.
 - Company and position extraction.
+- Job-specific section navigation and question completion.
 
-The JSON profile contains three employment records.
-Existing application values should be overwritten with verified profile information.
-Unknown questions must remain unanswered.
+IMPORTANT: Playwright Codegen
 
-Major Development Breakthrough: Playwright Codegen
+Previous diagnostics were unreliable because they guessed SAP's HTML structure.
 
-Previous diagnostics repeatedly failed to identify controls that were visibly accessible to the user.
-
-The underlying problem was relying on assumptions about SAP's HTML structure, element IDs, and control names.
-
-A more effective approach was discovered using Playwright Codegen.
+Playwright Codegen successfully recorded actual user interactions and generated usable accessibility-based locators.
 
 Command:
 python -m playwright codegen --target python-async
 
-Codegen opens a browser and Playwright Inspector. The user interacts with the application normally, and Playwright generates Python code identifying the actual controls and interactions.
+Use Codegen recordings when unfamiliar controls require investigation. Prefer visible labels, accessible roles, and recorded interactions over guessed selectors.
 
-A successful recording was completed for an Ontario Power Generation SAP SuccessFactors application.
+The original recording demonstrated dropdown selection, document uploads, employment record creation, calendar interaction, and section navigation.
 
-The recording identified working interaction patterns for:
-- Resume and cover letter uploads.
-- Country and province dropdowns.
-- Employment record creation and removal.
-- Employment text fields.
-- Calendar-based date selection.
-- Geographic mobility record creation.
-- Collapsible application sections.
+Recorded actions must still be adapted to dynamic profile values and verified after execution.
 
-Examples of recorded locators:
+Current Architecture:
+SAP automation is consolidated into sapsf.py, with sapsf_answers.py handling profile-based answer matching.
 
-page.get_by_role("combobox", name="Country of Residence")
-page.get_by_role("option", name="Anguilla")
-page.get_by_role("button", name="Province/State")
-page.get_by_role("button", name="Add External Work Experience")
-page.get_by_role("textbox", name="Company Name")
-page.get_by_role("button", name="Add Geographic Mobility")
-page.get_by_role("button", name="Upload from Device")
+The previous SAP field, section, document, and diagnostic modules are no longer required by the latest consolidated implementation.
 
-These examples illustrate the interaction strategy. Some recorded accessible names contain special characters, and exact locators should be taken from the original recording.
+Next Development Priority:
+Fix deterministic browser interactions BEFORE introducing AI.
 
-IMPORTANT DEVELOPMENT LESSON
+Priority order:
+1. Fix dropdown selection and document uploads.
+2. Implement employment and education date selection.
+3. Fix geographic mobility and job-specific section navigation.
+4. Implement company/position extraction and cover letter generation.
+5. Introduce free, local AI for matching unfamiliar questions to verified profile information.
 
-When developing automation for unfamiliar websites, prioritize recording successful human interactions with Playwright Codegen rather than repeatedly guessing selectors.
+AI must never invent personal information or qualifications.
 
-Use visible labels, accessible names, and roles to identify controls.
-
-The visible question or field title should determine what information Artemis retrieves from the profile.
-
-Do not depend primarily on internal HTML IDs or assumed control structures.
-
-Recorded interactions provide evidence of how controls can be operated, but successful data entry and persistence must still be verified separately.
-
-Do not repeatedly create speculative diagnostic scripts when recorded interactions can establish the required behavior.
-
-Next Development Milestone
-
-Replace the existing SAP interaction logic using the recorded Playwright Codegen results.
-
-Update these modules:
-1. sapsf_sections.py
-   Implement accessibility-based section navigation, employment records, and geographic mobility.
-
-2. sapsf_fields.py
-   Implement recorded dropdown, text-field, and date-control interactions.
-
-3. sapsf_documents.py
-   Implement recorded resume and cover letter upload interactions.
-
-4. sapsf.py
-   Restore normal form completion after the interaction modules are corrected.
-
-Use the existing JSON profile as the source of verified answers.
-
-Required functionality:
-- Overwrite existing personal and academic information.
-- Populate all employment records.
-- Complete geographic mobility.
-- Handle dropdowns, dates, and repeatable sections.
-- Upload and verify documents.
-- Generate company-specific PDF cover letters.
-- Verify completed fields.
-- Report skipped questions and failures accurately.
+Development Requirements:
+- Provide complete, copy-and-paste-ready files directly in chat.
+- Do not require downloads.
+- Use recorded evidence rather than speculative fixes.
+- Preserve working functionality.
+- Avoid repeated diagnostic scripts.
+- Never claim functionality is verified without test results.
 - Never submit SAP applications during development.
-
-Future Considerations
-Introduce a local AI agent only after deterministic form completion works.
-AI may match unfamiliar questions to predefined profile information but must never invent answers.
-Account creation, password changes, and additional platforms remain future work.
-
-Development Instructions
-Always provide complete, copy-and-paste-ready files directly in chat.
-Never require the user to download generated code.
-Prefer small, reusable modules.
-Keep changes limited to the current objective.
-Base implementation decisions on recorded interactions and verified evidence.
-Never claim functionality works without supporting test results.
-Avoid unnecessary diagnostic iterations.
-Do not repeatedly request confirmation before generating code.
-When the user sends "y", proceed immediately.
-End coding responses by telling the user to test.
+- Proceed without unnecessary confirmation; "y" means continue.
+- End coding responses by telling the user to test.
