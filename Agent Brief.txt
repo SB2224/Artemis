@@ -397,80 +397,133 @@ Development guidance: Start with the smallest working implementation. Prioritize
 Project Name: Artemis
 
 Environment:
-Windows, VS Code, Python 3.14, Git/GitHub, Playwright with Chromium.
+Windows, VS Code, Python 3.14, Git/GitHub,
+Playwright with Chromium.
 
-Core Files:
-main.py
-automation/platform_detector.py
-automation/application_navigation.py
-automation/cover_letter.py
-automation/platforms/greenhouse.py
-automation/platforms/sapsf.py
-automation/platforms/sapsf_answers.py
-config/profile_manager.py
+Current Files:
+- main.py
+- automation/platform_detector.py
+- automation/application_navigation.py
+- automation/cover_letter.py
+- automation/platforms/greenhouse.py
+- automation/platforms/sapsf.py
+- automation/platforms/sapsf_answers.py
+- automation/platforms/sapsf_documents.py
+- config/profile_manager.py
 
 Additional Resources:
-Centralized JSON profile, resume, cover letter template, and generated PDFs.
+- Centralized JSON profile
+- Resume
+- Cover letter template
+- Transcript
+- Generated PDF cover letters
+
+Note: This inventory includes all currently known
+project files. Other files have not been verified.
 
 Current Functionality:
-- Accepts and sequentially processes multiple application URLs.
-- Detects Greenhouse, Lever, Workday, and SAP SuccessFactors.
-- Greenhouse automation supports form completion and submission.
-- Uses case-insensitive AND-based keyword matching for application answers.
-- Generates customized PDF cover letters.
 
-SAP SuccessFactors Status:
-- Navigation, login, and form detection work.
-- Personal information and school name are populated successfully.
-- Creates all three employment records and fills company names and titles.
+General:
+- Accepts multiple application URLs.
+- Processes applications sequentially.
+- Detects Greenhouse, Lever, Workday, and SAP SuccessFactors.
+- Skips unsupported platforms.
+- Generates customized PDF cover letters.
+- Uses case-insensitive AND-based keyword matching.
+- Produces application reports.
+- Keeps application tabs open for manual intervention.
+
+Greenhouse:
+- Previously implemented form completion and submission.
+- Existing implementation has been set aside.
+- Do not modify Greenhouse while developing SAP.
+
+SAP SuccessFactors:
+
+WORKING:
+- Application navigation and login.
+- Application form detection.
+- Resume uploads.
+- Cover letter uploads.
+- Transcript uploads.
+- Personal information text fields.
+- School name.
+- Employment record deletion.
+- Creation of all three employment records.
+- Employment company names and job titles.
+- All six employment date fields, using direct text entry.
+- Identification and processing of job-specific questions.
+- Skipping questions without verified answers.
+- Application reporting.
 - SAP submission remains disabled.
 
-Remaining Problems:
-- Country, Major, Degree, and relocation dropdown selections.
-- Employment and education dates.
-- Resume and cover letter uploads.
+NOT WORKING / NOT VERIFIED:
+- Formal Education From Date and End Date.
+- Reliable dropdown verification for Country,
+  Major, Degree, and Willing to Relocate.
+- Some dropdown selections may succeed visually
+  despite being reported as failures.
+- Automatic answers for many job-specific questions.
 - Company and position extraction.
-- Job-specific section navigation and question completion.
+- Reliability across different employers using SAP.
+- Complete application readiness assessment.
 
-IMPORTANT: Playwright Codegen
+IMPORTANT DISCOVERY:
 
-Previous diagnostics were unreliable because they guessed SAP's HTML structure.
+SAP calendar fields are ordinary editable textboxes.
 
-Playwright Codegen successfully recorded actual user interactions and generated usable accessibility-based locators.
+Calendar icons, popup navigation, and date-picker
+automation are unnecessary.
 
-Command:
-python -m playwright codegen --target python-async
+Dates can be entered directly in DD/MM/YYYY format.
 
-Use Codegen recordings when unfamiliar controls require investigation. Prefer visible labels, accessible roles, and recorded interactions over guessed selectors.
+The Formal Education date problem was traced to
+ambiguous field identification.
 
-The original recording demonstrated dropdown selection, document uploads, employment record creation, calendar interaction, and section navigation.
+Playwright identified four "From Date" textboxes:
+three employment fields and one education field.
 
-Recorded actions must still be adapted to dynamic profile values and verified after execution.
+The error output explicitly identified the correct
+education locator:
 
-Current Architecture:
-SAP automation is consolidated into sapsf.py, with sapsf_answers.py handling profile-based answer matching.
+page.get_by_role("group", name="Formal Education")
 
-The previous SAP field, section, document, and diagnostic modules are no longer required by the latest consolidated implementation.
+The latest implementation scopes education dates
+to this group, but successful execution has NOT
+yet been confirmed.
 
-Next Development Priority:
-Fix deterministic browser interactions BEFORE introducing AI.
+Education JSON:
+- start_date: 2023-09-04
+- end_date_internship: 2028-04-28
+- end_date_other: 2027-04-30
 
-Priority order:
-1. Fix dropdown selection and document uploads.
-2. Implement employment and education date selection.
-3. Fix geographic mobility and job-specific section navigation.
-4. Implement company/position extraction and cover letter generation.
-5. Introduce free, local AI for matching unfamiliar questions to verified profile information.
+For internship applications, use end_date_internship.
 
-AI must never invent personal information or qualifications.
+NEXT MILESTONE:
+
+ENSURE ALL CALENDAR/DATE INPUTS WORK RELIABLY.
+
+Requirements:
+1. Successfully populate both Formal Education dates.
+2. Preserve all six working employment dates.
+3. Use direct textbox entry, never calendar popups.
+4. Identify fields using their actual section/group.
+5. Verify dates remain populated after focus changes.
+6. Confirm all eight date fields work in one execution.
+7. Do not modify unrelated working functionality.
+
+After this milestone, address dropdown reliability
+and compatibility across different SAP employers.
 
 Development Requirements:
-- Provide complete, copy-and-paste-ready files directly in chat.
-- Do not require downloads.
-- Use recorded evidence rather than speculative fixes.
-- Preserve working functionality.
-- Avoid repeated diagnostic scripts.
-- Never claim functionality is verified without test results.
-- Never submit SAP applications during development.
-- Proceed without unnecessary confirmation; "y" means continue.
+- ALWAYS provide complete, copy-paste-ready files.
+- Never provide partial code replacements.
+- No downloads required.
+- Use actual HTML, Codegen, and error evidence.
+- Do not guess selectors or profile structures.
+- Preserve previously working functionality.
+- Avoid unnecessary diagnostics and refactoring.
+- Never claim success without test evidence.
+- Never automatically submit SAP applications.
+- "y" means proceed.
 - End coding responses by telling the user to test.

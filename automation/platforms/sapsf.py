@@ -1,5 +1,5 @@
 import re
-from datetime import date
+from datetime import date, datetime
 
 from playwright.async_api import Page, expect
 
@@ -15,16 +15,13 @@ from automation.platforms.sapsf_documents import (
 TIMEOUT = 15000
 
 
+# ==================================================
+# GENERAL UTILITIES
+# ==================================================
+
+
 def normalize(value):
-    return (
-        re.sub(
-            r"\s+",
-            " ",
-            str(value or ""),
-        )
-        .strip()
-        .lower()
-    )
+    return re.sub(r"\s+", " ", str(value or "")).strip().lower()
 
 
 def as_text(value):
@@ -64,6 +61,22 @@ async def unique_visible(locator):
     return matches[0] if len(matches) == 1 else None
 
 
+async def fill_verified(field, value):
+    expected = as_text(value)
+
+    await field.fill(expected, timeout=TIMEOUT)
+
+    await expect(field).to_have_value(
+        expected,
+        timeout=TIMEOUT,
+    )
+
+
+# ==================================================
+# APPLICATION DETECTION AND LOGIN
+# ==================================================
+
+
 async def application_form_detected(page):
     try:
         return (
@@ -79,10 +92,7 @@ async def application_form_detected(page):
 
 
 async def attempt_login(page, profile):
-    credentials = profile.get(
-        "sapsf_account_log_in",
-        {},
-    )
+    credentials = profile.get("sapsf_account_log_in", {})
 
     if not isinstance(credentials, dict):
         return False
@@ -113,10 +123,7 @@ async def attempt_login(page, profile):
         if username_field is None:
             return False
 
-        await username_field.fill(
-            str(username),
-            timeout=TIMEOUT,
-        )
+        await fill_verified(username_field, username)
 
         await password_field.fill(
             str(password),
@@ -141,11 +148,13 @@ async def attempt_login(page, profile):
         return True
 
     except Exception as error:
-        print(
-            "Login failed:",
-            type(error).__name__,
-        )
+        print("Login failed:", type(error).__name__)
         return False
+
+
+# ==================================================
+# SECTION HANDLING
+# ==================================================
 
 
 async def open_section(page, name):
@@ -173,20 +182,19 @@ async def open_section(page, name):
         return True
 
     except Exception as error:
-        print(f"Section {name}: " f"{type(error).__name__}")
+        print(f"Section {name}: {type(error).__name__}")
         return False
+
+
+# ==================================================
+# TEXT FIELDS
+# ==================================================
 
 
 async def fill_text(page, label, value, report):
     if value is None:
-        record_skip(
-            report,
-            label,
-            "No stored value",
-        )
+        record_skip(report, label, "No stored value")
         return
-
-    expected = as_text(value)
 
     try:
         field = await unique_visible(
@@ -205,16 +213,7 @@ async def fill_text(page, label, value, report):
             )
             return
 
-        await field.fill(
-            expected,
-            timeout=TIMEOUT,
-        )
-
-        await expect(field).to_have_value(
-            expected,
-            timeout=TIMEOUT,
-        )
-
+        await fill_verified(field, value)
         record_success(report, label)
 
     except Exception as error:
@@ -225,9 +224,9 @@ async def fill_text(page, label, value, report):
         )
 
 
-# --------------------------------------------------
-# SAP DROPDOWN HANDLING
-# --------------------------------------------------
+# ==================================================
+# DROPDOWNS
+# ==================================================
 
 DROPDOWN_ALIASES = {
     "degree": {
@@ -238,34 +237,21 @@ DROPDOWN_ALIASES = {
 
 
 def resolve_dropdown_value(label, value):
-    """
-    Convert known profile values to their
-    recorded SAP option labels.
-
-    Never invent an option.
-    """
-
     expected = as_text(value)
 
     if expected is None:
         return None
 
-    aliases = DROPDOWN_ALIASES.get(
+    return DROPDOWN_ALIASES.get(
         normalize(label),
         {},
-    )
-
-    return aliases.get(
+    ).get(
         normalize(expected),
         expected,
     )
 
 
 async def get_dropdown_control(page, label):
-    """
-    SAP uses both button and combobox controls.
-    """
-
     for locator in [
         page.get_by_role(
             "button",
@@ -287,18 +273,6 @@ async def get_dropdown_control(page, label):
 
 
 async def get_visible_dropdown_options(page):
-    """
-    SAP Codegen HTML:
-
-    <li role="option">
-        <a role="menuitem" title="Canada">
-            Canada
-        </a>
-    </li>
-
-    Only inspect options currently visible.
-    """
-
     locator = page.locator('li[role="option"] a[role="menuitem"][title]')
 
     options = []
@@ -324,27 +298,17 @@ async def get_visible_dropdown_options(page):
 
 async def select_dropdown(page, label, value, report):
     if value is None:
-        record_skip(
-            report,
-            label,
-            "No stored value",
-        )
+        record_skip(report, label, "No stored value")
         return
 
-    expected = resolve_dropdown_value(
-        label,
-        value,
-    )
+    expected = resolve_dropdown_value(label, value)
 
     print(f"\nDROPDOWN: {label}")
     print(f"  Profile value: {as_text(value)}")
     print(f"  SAP target: {expected}")
 
     try:
-        field = await get_dropdown_control(
-            page,
-            label,
-        )
+        field = await get_dropdown_control(page, label)
 
         if field is None:
             record_failure(
@@ -354,12 +318,8 @@ async def select_dropdown(page, label, value, report):
             )
             return
 
-        # Always open the dropdown, even when
-        # it already contains a value.
         await field.click(timeout=TIMEOUT)
 
-        # The HTML confirms SAP uses menuitem
-        # elements inside role=option elements.
         target = page.locator('li[role="option"] a[role="menuitem"][title]').filter(
             has_text=re.compile(
                 rf"^\s*{re.escape(expected)}\s*$",
@@ -367,7 +327,6 @@ async def select_dropdown(page, label, value, report):
             )
         )
 
-        # Wait for the expected option to appear.
         try:
             await target.first.wait_for(
                 state="visible",
@@ -377,9 +336,10 @@ async def select_dropdown(page, label, value, report):
         except Exception:
             options = await get_visible_dropdown_options(page)
 
-            available = [item["title"] for item in options]
-
-            print(f"  Available options: {available}")
+            print(
+                "  Available options:",
+                [item["title"] for item in options],
+            )
 
             record_failure(
                 report,
@@ -388,8 +348,6 @@ async def select_dropdown(page, label, value, report):
             )
             return
 
-        # Match by the recorded title attribute,
-        # not by the parent option's accessible name.
         options = await get_visible_dropdown_options(page)
 
         matches = [
@@ -397,11 +355,6 @@ async def select_dropdown(page, label, value, report):
         ]
 
         if len(matches) != 1:
-            print(
-                "  Matching options:",
-                len(matches),
-            )
-
             record_failure(
                 report,
                 label,
@@ -409,11 +362,8 @@ async def select_dropdown(page, label, value, report):
             )
             return
 
-        option = matches[0]["locator"]
+        await matches[0]["locator"].click(timeout=TIMEOUT)
 
-        await option.click(timeout=TIMEOUT)
-
-        # Read the field after selection.
         actual = await field.evaluate("""element => {
                 const values = [];
 
@@ -436,14 +386,10 @@ async def select_dropdown(page, label, value, report):
                 return values;
             }""")
 
-        verified = any(normalize(item) == normalize(expected) for item in actual)
-
-        if verified:
+        if any(normalize(item) == normalize(expected) for item in actual):
             record_success(report, label)
             return
 
-        # Some SAP controls retain the selected
-        # option through aria-selected.
         selected = page.locator(
             'li[role="option"][aria-selected="true"] ' 'a[role="menuitem"][title]'
         )
@@ -455,9 +401,6 @@ async def select_dropdown(page, label, value, report):
         if any(normalize(title) == normalize(expected) for title in selected_titles):
             record_success(report, label)
             return
-
-        print(f"  Field values after click: {actual}")
-        print(f"  Selected option titles: {selected_titles}")
 
         record_failure(
             report,
@@ -473,18 +416,15 @@ async def select_dropdown(page, label, value, report):
         )
 
 
-# --------------------------------------------------
+# ==================================================
 # PROFILE INFORMATION
-# --------------------------------------------------
+# ==================================================
 
 
 async def fill_standard_fields(page, profile, report):
     print("\nPROFILE INFORMATION")
 
-    if not await open_section(
-        page,
-        "Profile Information",
-    ):
+    if not await open_section(page, "Profile Information"):
         record_failure(
             report,
             "Profile Information",
@@ -508,10 +448,7 @@ async def fill_standard_fields(page, profile, report):
         await fill_text(
             page,
             label,
-            find_standard_answer(
-                label,
-                profile,
-            ),
+            find_standard_answer(label, profile),
             report,
         )
 
@@ -522,26 +459,209 @@ async def fill_standard_fields(page, profile, report):
         await select_dropdown(
             page,
             label,
-            find_standard_answer(
-                label,
-                profile,
-            ),
+            find_standard_answer(label, profile),
             report,
         )
 
 
-# --------------------------------------------------
+# ==================================================
+# DATE HANDLING
+# ==================================================
+
+
+def parse_profile_date(value):
+    if value is None:
+        return None
+
+    if isinstance(value, datetime):
+        return value.date()
+
+    if isinstance(value, date):
+        return value
+
+    text = str(value).strip()
+
+    for date_format in [
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S.%f",
+        "%d/%m/%Y",
+    ]:
+        try:
+            return datetime.strptime(
+                text,
+                date_format,
+            ).date()
+        except ValueError:
+            continue
+
+    return None
+
+
+async def fill_date_field(field, value, name, report, page=None):
+    target_date = parse_profile_date(value)
+
+    if target_date is None:
+        record_failure(
+            report,
+            name,
+            f"Invalid date: {value!r}",
+        )
+        return False
+
+    expected = target_date.strftime("%d/%m/%Y")
+
+    try:
+        await field.click(timeout=TIMEOUT)
+
+        await field.fill(
+            expected,
+            timeout=TIMEOUT,
+        )
+
+        # Commit the date by moving focus away.
+        if page is not None:
+            await page.locator("#rmkContent").click(
+                timeout=TIMEOUT,
+            )
+        else:
+            await field.press(
+                "Tab",
+                timeout=TIMEOUT,
+            )
+
+        await expect(field).to_have_value(
+            expected,
+            timeout=TIMEOUT,
+        )
+
+        record_success(report, name)
+        return True
+
+    except Exception as error:
+        record_failure(
+            report,
+            name,
+            f"{type(error).__name__}: {error}",
+        )
+        return False
+
+
+def get_education_record(profile):
+    for key in ["education", "education_history"]:
+        value = profile.get(key)
+
+        if isinstance(value, dict):
+            return value
+
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    return item
+
+    return {}
+
+
+def get_education_date(profile, label):
+    education = get_education_record(profile)
+
+    keys = (
+        ["start_date", "from_date"] if label == "From Date" else ["end_date", "to_date"]
+    )
+
+    for key in keys:
+        value = education.get(key)
+
+        if value is not None:
+            return value
+
+    return None
+
+
+async def fill_education_date(page, label, value, report):
+    name = f"Education: {label}"
+
+    if value is None:
+        record_failure(
+            report,
+            name,
+            "Education date missing from profile",
+        )
+        return False
+
+    education_group = page.get_by_role(
+        "group",
+        name="Formal Education",
+    )
+
+    field = education_group.get_by_role(
+        "textbox",
+        name=label,
+        exact=True,
+    )
+
+    count = await field.count()
+
+    if count != 1:
+        record_failure(
+            report,
+            name,
+            f"Expected one field, found {count}",
+        )
+        return False
+
+    return await fill_date_field(
+        field,
+        value,
+        name,
+        report,
+        page=page,
+    )
+
+
+async def fill_employment_date(
+    page,
+    label,
+    index,
+    value,
+    report,
+):
+    name = f"Employment {index + 1}: {label}"
+
+    fields = page.get_by_role(
+        "textbox",
+        name=label,
+        exact=True,
+    )
+
+    if await fields.count() <= index:
+        record_failure(
+            report,
+            name,
+            "Date field not found",
+        )
+        return False
+
+    field = fields.nth(index)
+
+    return await fill_date_field(
+        field,
+        value,
+        name,
+        report,
+    )
+
+
+# ==================================================
 # FORMAL EDUCATION
-# --------------------------------------------------
+# ==================================================
 
 
 async def fill_education(page, profile, report):
     print("\nFORMAL EDUCATION")
 
-    if not await open_section(
-        page,
-        "Formal Education",
-    ):
+    if not await open_section(page, "Formal Education"):
         record_failure(
             report,
             "Formal Education",
@@ -552,31 +672,32 @@ async def fill_education(page, profile, report):
     await fill_text(
         page,
         "School",
-        find_standard_answer(
-            "School",
-            profile,
-        ),
+        find_standard_answer("School", profile),
         report,
     )
 
-    for label in [
-        "Major",
-        "Degree",
-    ]:
+    for label in ["Major", "Degree"]:
         await select_dropdown(
             page,
             label,
-            find_standard_answer(
-                label,
-                profile,
-            ),
+            find_standard_answer(label, profile),
+            report,
+        )
+
+    for label in ["From Date", "End Date"]:
+        value = get_education_date(profile, label)
+
+        await fill_education_date(
+            page,
+            label,
+            value,
             report,
         )
 
 
-# --------------------------------------------------
+# ==================================================
 # EMPLOYMENT HISTORY
-# --------------------------------------------------
+# ==================================================
 
 
 async def add_employment_record(page):
@@ -591,119 +712,71 @@ async def add_employment_record(page):
     )
 
     if button is None:
-        return False
+        return None
 
     fields = page.get_by_role(
         "textbox",
-        name=re.compile(
-            r"^Company Name$",
-            re.IGNORECASE,
-        ),
+        name="Company Name",
+        exact=True,
     )
 
     before = await fields.count()
 
     await button.click(timeout=TIMEOUT)
 
-    try:
-        await expect(fields).to_have_count(
-            before + 1,
-            timeout=TIMEOUT,
-        )
+    await expect(fields).to_have_count(
+        before + 1,
+        timeout=TIMEOUT,
+    )
 
-        return True
-
-    except Exception:
-        return False
-
-
-async def fill_employment_date(
-    page,
-    label,
-    index,
-    value,
-    report,
-):
-    name = f"Employment {index + 1}: {label}"
-
-    if value is None:
-        record_skip(
-            report,
-            name,
-            "No stored date",
-        )
-        return
-
-    try:
-        parsed = date.fromisoformat(str(value))
-
-        expected = parsed.isoformat()
-
-    except ValueError:
-        record_failure(
-            report,
-            name,
-            "Invalid ISO date",
-        )
-        return
-
-    try:
-        fields = page.get_by_role(
-            "textbox",
-            name=label,
-            exact=True,
-        )
-
-        if await fields.count() <= index:
-            record_skip(
-                report,
-                name,
-                "Date input not identified",
-            )
-            return
-
-        field = fields.nth(index)
-
-        input_type = await field.get_attribute("type")
-
-        if input_type == "date":
-            await field.fill(
-                expected,
-                timeout=TIMEOUT,
-            )
-
-            await expect(field).to_have_value(
-                expected,
-                timeout=TIMEOUT,
-            )
-
-            record_success(report, name)
-            return
-
-        record_skip(
-            report,
-            name,
-            "SAP calendar requires month/year navigation",
-        )
-
-    except Exception as error:
-        record_failure(
-            report,
-            name,
-            type(error).__name__,
-        )
+    return before
 
 
 async def fill_employment_history(page, profile, report):
     print("\nEMPLOYMENT HISTORY")
 
-    jobs = profile.get(
-        "employment_history",
-        [],
-    )
+    jobs = profile.get("employment_history", [])
 
     if not isinstance(jobs, list) or not jobs:
+        record_skip(
+            report,
+            "Employment History",
+            "No employment records available",
+        )
         return
+
+    # Validate profile before changing existing records.
+    for index, job in enumerate(jobs):
+        if not isinstance(job, dict):
+            record_failure(
+                report,
+                "Employment History",
+                f"Invalid record {index + 1}",
+            )
+            return
+
+        for key in [
+            "company",
+            "job_title",
+            "start_date",
+            "end_date",
+        ]:
+            if not job.get(key):
+                record_failure(
+                    report,
+                    "Employment History",
+                    f"Record {index + 1} missing {key}",
+                )
+                return
+
+        for key in ["start_date", "end_date"]:
+            if parse_profile_date(job[key]) is None:
+                record_failure(
+                    report,
+                    "Employment History",
+                    f"Record {index + 1} has invalid {key}",
+                )
+                return
 
     if not await open_section(
         page,
@@ -718,128 +791,113 @@ async def fill_employment_history(page, profile, report):
 
     company_fields = page.get_by_role(
         "textbox",
-        name=re.compile(
-            r"^Company Name$",
-            re.IGNORECASE,
-        ),
+        name="Company Name",
+        exact=True,
     )
 
-    existing = await company_fields.count()
+    delete_buttons = page.locator('div[role="button"][title="Delete Row"]').filter(
+        has=page.locator(
+            ".hiddenAriaContent" '[aria-label="External Work Experience "]'
+        )
+    )
 
-    while existing < len(jobs):
-        try:
-            if not await add_employment_record(page):
-                record_failure(
-                    report,
-                    "Employment Add",
-                    "New record not verified",
-                )
-                break
+    print("\nREMOVING EXISTING EMPLOYMENT")
 
-            existing = await company_fields.count()
+    while await company_fields.count() > 0:
+        before = await company_fields.count()
 
-            record_success(
+        if await delete_buttons.count() != before:
+            record_failure(
                 report,
-                f"Employment record {existing} created",
+                "Employment Delete",
+                "Delete buttons do not match employment records",
             )
+            return
+
+        try:
+            await delete_buttons.last.click(
+                timeout=TIMEOUT,
+            )
+
+            await expect(company_fields).to_have_count(
+                before - 1,
+                timeout=TIMEOUT,
+            )
+
+            print(f"Removed employment record {before}")
 
         except Exception as error:
             record_failure(
                 report,
-                "Employment Add",
-                type(error).__name__,
+                "Employment Delete",
+                f"{type(error).__name__}: {error}",
             )
-            break
+            return
 
-    for index, job in enumerate(jobs):
-        if not isinstance(job, dict):
-            record_failure(
-                report,
-                f"Employment {index + 1}",
-                "Invalid record",
-            )
-            continue
+    print("Existing employment records removed.")
 
-        for label, key in [
-            ("Company Name", "company"),
-            ("Title", "job_title"),
-        ]:
-            name = f"Employment {index + 1}: {label}"
-            value = job.get(key)
+    for job_number, job in enumerate(jobs, start=1):
+        print(f"\nCREATING EMPLOYMENT {job_number}")
 
-            if value is None:
-                record_skip(
+        try:
+            index = await add_employment_record(page)
+
+            if index is None:
+                record_failure(
                     report,
-                    name,
-                    "No stored value",
+                    f"Employment {job_number}",
+                    "Unable to create new record",
                 )
                 continue
 
-            try:
-                fields = page.get_by_role(
+            for label, key in [
+                ("Company Name", "company"),
+                ("Title", "job_title"),
+            ]:
+                field = page.get_by_role(
                     "textbox",
                     name=label,
                     exact=True,
-                )
+                ).nth(index)
 
-                if await fields.count() <= index:
-                    record_failure(
-                        report,
-                        name,
-                        "Record field unavailable",
-                    )
-                    continue
+                await fill_verified(field, job[key])
 
-                field = fields.nth(index)
-
-                await field.fill(
-                    as_text(value),
-                    timeout=TIMEOUT,
-                )
-
-                await expect(field).to_have_value(
-                    as_text(value),
-                    timeout=TIMEOUT,
-                )
-
-                record_success(report, name)
-
-            except Exception as error:
-                record_failure(
+                record_success(
                     report,
-                    name,
-                    type(error).__name__,
+                    f"Employment {job_number}: {label}",
                 )
 
-        for label, key in [
-            ("From Date", "start_date"),
-            ("End Date", "end_date"),
-        ]:
-            await fill_employment_date(
-                page,
-                label,
-                index,
-                job.get(key),
+            for label, key in [
+                ("From Date", "start_date"),
+                ("End Date", "end_date"),
+            ]:
+                await fill_employment_date(
+                    page,
+                    label,
+                    index,
+                    job[key],
+                    report,
+                )
+
+            print(f"Employment {job_number} processed.")
+
+        except Exception as error:
+            record_failure(
                 report,
+                f"Employment {job_number}",
+                f"{type(error).__name__}: {error}",
             )
 
 
-# --------------------------------------------------
+# ==================================================
 # GEOGRAPHIC MOBILITY
-# --------------------------------------------------
+# ==================================================
 
 
-async def fill_geographic_mobility(
-    page,
-    profile,
-    report,
-):
+async def fill_geographic_mobility(page, profile, report):
     print("\nGEOGRAPHIC MOBILITY")
 
-    if not await open_section(
-        page,
-        "Geographic Mobility",
-    ):
+    if not await open_section(page, "Geographic Mobility"):
         record_failure(
             report,
             "Geographic Mobility",
@@ -847,10 +905,7 @@ async def fill_geographic_mobility(
         )
         return
 
-    conditions = profile.get(
-        "work_conditions",
-        {},
-    )
+    conditions = profile.get("work_conditions", {})
 
     if isinstance(conditions, list):
         conditions = conditions[0] if conditions else {}
@@ -914,9 +969,9 @@ async def fill_geographic_mobility(
     )
 
 
-# --------------------------------------------------
+# ==================================================
 # JOB-SPECIFIC QUESTIONS
-# --------------------------------------------------
+# ==================================================
 
 
 async def fill_job_questions(page, profile, report):
@@ -962,20 +1017,8 @@ async def fill_job_questions(page, profile, report):
             textbox = await unique_visible(container.get_by_role("textbox"))
 
             if textbox is not None:
-                await textbox.fill(
-                    as_text(answer),
-                    timeout=TIMEOUT,
-                )
-
-                await expect(textbox).to_have_value(
-                    as_text(answer),
-                    timeout=TIMEOUT,
-                )
-
-                record_success(
-                    report,
-                    question,
-                )
+                await fill_verified(textbox, answer)
+                record_success(report, question)
                 continue
 
             radio = await unique_visible(
@@ -993,10 +1036,7 @@ async def fill_job_questions(page, profile, report):
                     timeout=TIMEOUT,
                 )
 
-                record_success(
-                    report,
-                    question,
-                )
+                record_success(report, question)
                 continue
 
             record_failure(
@@ -1013,9 +1053,9 @@ async def fill_job_questions(page, profile, report):
             )
 
 
-# --------------------------------------------------
+# ==================================================
 # MAIN SAP PROCESSOR
-# --------------------------------------------------
+# ==================================================
 
 
 async def process_sapsf(page: Page, profile: dict):
@@ -1058,42 +1098,17 @@ async def process_sapsf(page: Page, profile: dict):
         )
         return report
 
-    # Preserve the working document-first order.
-    await process_documents(
-        page,
-        profile,
-        report,
-    )
+    await process_documents(page, profile, report)
 
-    await fill_standard_fields(
-        page,
-        profile,
-        report,
-    )
+    await fill_standard_fields(page, profile, report)
 
-    await fill_education(
-        page,
-        profile,
-        report,
-    )
+    await fill_education(page, profile, report)
 
-    await fill_employment_history(
-        page,
-        profile,
-        report,
-    )
+    await fill_employment_history(page, profile, report)
 
-    await fill_geographic_mobility(
-        page,
-        profile,
-        report,
-    )
+    await fill_geographic_mobility(page, profile, report)
 
-    await fill_job_questions(
-        page,
-        profile,
-        report,
-    )
+    await fill_job_questions(page, profile, report)
 
     print("\n" + "=" * 50)
     print("SAP COMPLETION SUMMARY")
