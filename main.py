@@ -8,7 +8,9 @@ from urllib.parse import urlsplit
 from playwright.async_api import async_playwright
 
 from automation.platform_detector import detect_platform
+from automation.application_navigation import open_application
 from automation.platforms.greenhouse import process_greenhouse
+from automation.platforms.sapsf import process_sapsf
 from config.profile_manager import load_profile
 
 # --------------------------------------------------
@@ -62,22 +64,26 @@ def collect_urls():
 
         if url is None:
             print("Invalid URL. Skipped.")
+
             skipped.append(
                 {
                     "url": value,
                     "reason": "Invalid URL",
                 }
             )
+
             continue
 
         if url in seen:
             print("Duplicate URL. Skipped.")
+
             skipped.append(
                 {
                     "url": url,
                     "reason": "Duplicate URL",
                 }
             )
+
             continue
 
         seen.add(url)
@@ -103,10 +109,13 @@ async def process_application(browser, url, profile):
         "attention_fields": [],
     }
 
-    # Each application gets its own tab.
     page = await browser.new_page()
 
     try:
+        # ------------------------------------------
+        # Open Original URL
+        # ------------------------------------------
+
         await page.goto(
             url,
             wait_until="domcontentloaded",
@@ -114,6 +123,43 @@ async def process_application(browser, url, profile):
         )
 
         result["url"] = page.url
+
+        print(f"Opened: {page.url}")
+
+        # ------------------------------------------
+        # Detect Platform
+        # ------------------------------------------
+
+        platform = detect_platform(page.url)
+
+        # ------------------------------------------
+        # Preliminary Application Navigation
+        # ------------------------------------------
+
+        if platform == "unsupported":
+            page, opened = await open_application(page)
+
+            result["url"] = page.url
+
+            if not opened:
+                result["status"] = "NEEDS ATTENTION"
+                result["reason"] = "Could not open application"
+
+                return result
+
+            platform = detect_platform(page.url)
+
+        result["platform"] = platform
+
+        if platform == "unsupported":
+            result["status"] = "SKIPPED"
+            result["reason"] = "Unsupported application platform"
+
+            return result
+
+        # ------------------------------------------
+        # Company and Position
+        # ------------------------------------------
 
         title = await page.title()
 
@@ -125,73 +171,104 @@ async def process_application(browser, url, profile):
 
         if match:
             result["position"] = match.group(1).strip()
+
             result["company"] = match.group(2).split(" - ")[0].strip()
 
-        platform = detect_platform(page.url)
-        result["platform"] = platform
+        # ------------------------------------------
+        # Greenhouse Processing
+        # ------------------------------------------
 
-        if platform != "greenhouse":
-            result["status"] = "SKIPPED"
-            result["reason"] = "Unsupported platform"
+        if platform == "greenhouse":
+            captured_output = io.StringIO()
+
+            with contextlib.redirect_stdout(captured_output):
+                platform_results = await process_greenhouse(
+                    page,
+                    profile,
+                )
+
+            result["skipped_questions"] = platform_results.get(
+                "skipped_questions",
+                [],
+            )
+
+            result["attention_fields"] = platform_results.get(
+                "attention_fields",
+                [],
+            )
+
+            submission_status = platform_results.get("submission_status")
+
+            if submission_status == "SUBMITTED":
+                result["status"] = "SUBMITTED"
+
+            elif submission_status == "NEEDS VERIFICATION":
+                result["status"] = "NEEDS VERIFICATION"
+                result["reason"] = "Manual verification required"
+
+            elif submission_status == "UNCERTAIN":
+                result["status"] = "UNCERTAIN"
+                result["reason"] = "Submission attempted but not confirmed"
+
+            elif submission_status == "NEEDS ATTENTION":
+                result["status"] = "NEEDS ATTENTION"
+                result["reason"] = "Application could not be submitted"
+
+            else:
+                result["status"] = "NEEDS ATTENTION"
+                result["reason"] = "Submission status was not returned"
+
             return result
 
         # ------------------------------------------
-        # Run Greenhouse Automation
+        # SAP SuccessFactors Processing
         # ------------------------------------------
 
-        captured_output = io.StringIO()
-
-        with contextlib.redirect_stdout(captured_output):
-            greenhouse_results = await process_greenhouse(
+        if platform == "sapsf":
+            platform_results = await process_sapsf(
                 page,
                 profile,
             )
 
-        result["skipped_questions"] = greenhouse_results.get(
-            "skipped_questions",
-            [],
-        )
+            result["url"] = page.url
 
-        result["attention_fields"] = greenhouse_results.get(
-            "attention_fields",
-            [],
-        )
+            result["skipped_questions"] = platform_results.get(
+                "skipped_questions",
+                [],
+            )
+
+            result["attention_fields"] = platform_results.get(
+                "attention_fields",
+                [],
+            )
+
+            if platform_results.get("form_detected"):
+                result["status"] = "READY FOR PHASE 2"
+                result["reason"] = (
+                    "Application form detected. " "No submission attempted."
+                )
+
+            else:
+                result["status"] = "NEEDS ATTENTION"
+                result["reason"] = "Application form not confirmed"
+
+            return result
 
         # ------------------------------------------
-        # Submission Status
+        # Other Platforms
         # ------------------------------------------
 
-        submission_status = greenhouse_results.get("submission_status")
-
-        if submission_status == "SUBMITTED":
-            result["status"] = "SUBMITTED"
-
-        elif submission_status == "NEEDS VERIFICATION":
-            result["status"] = "NEEDS VERIFICATION"
-            result["reason"] = "Manual verification required"
-
-        elif submission_status == "UNCERTAIN":
-            result["status"] = "UNCERTAIN"
-            result["reason"] = "Submission attempted but not confirmed"
-
-        elif submission_status == "NEEDS ATTENTION":
-            result["status"] = "NEEDS ATTENTION"
-            result["reason"] = "Application could not be submitted"
-
-        else:
-            result["status"] = "NEEDS ATTENTION"
-            result["reason"] = "Submission status was not returned"
+        result["status"] = "SKIPPED"
+        result["reason"] = "Platform automation not implemented"
 
         return result
 
     except Exception as error:
         result["status"] = "NEEDS ATTENTION"
+
         result["reason"] = f"{type(error).__name__}: {error}"
 
         return result
-
-    # Do not close the tab.
-    # The user may need to return to it.
 
 
 # --------------------------------------------------
@@ -206,9 +283,11 @@ def print_final_report(results, skipped_urls):
 
     for index, result in enumerate(results, start=1):
         company = result["company"] or "Unknown Company"
+
         position = result["position"] or "Unknown Position"
 
         print(f"\n{index}. {company} - {position}")
+        print(f"   Platform: {result['platform']}")
         print(f"   Status: {result['status']}")
         print(f"   URL: {result['url']}")
 
@@ -245,6 +324,10 @@ def print_final_report(results, skipped_urls):
 
     uncertain = sum(result["status"] == "UNCERTAIN" for result in results)
 
+    ready_for_phase_2 = sum(
+        result["status"] == "READY FOR PHASE 2" for result in results
+    )
+
     skipped = len(skipped_urls) + sum(
         result["status"] == "SKIPPED" for result in results
     )
@@ -257,6 +340,7 @@ def print_final_report(results, skipped_urls):
     print(f"Needs Verification: {needs_verification}")
     print(f"Needs Attention: {needs_attention}")
     print(f"Uncertain: {uncertain}")
+    print(f"Ready for Phase 2: {ready_for_phase_2}")
     print(f"Skipped URLs: {skipped}")
 
 
@@ -272,7 +356,10 @@ async def main():
         print("\nNo applications to process.")
 
         if skipped_urls:
-            print_final_report([], skipped_urls)
+            print_final_report(
+                [],
+                skipped_urls,
+            )
 
         return
 
@@ -288,7 +375,10 @@ async def main():
         )
 
         try:
-            for index, url in enumerate(urls, start=1):
+            for index, url in enumerate(
+                urls,
+                start=1,
+            ):
                 print(f"Processing application " f"{index} of {len(urls)}...")
 
                 result = await process_application(
@@ -313,7 +403,10 @@ async def main():
                 "before closing the browser."
             )
 
-            await asyncio.to_thread(input, "\nPress Enter to close the browser...")
+            await asyncio.to_thread(
+                input,
+                "\nPress Enter to close the browser...",
+            )
 
         finally:
             await browser.close()
