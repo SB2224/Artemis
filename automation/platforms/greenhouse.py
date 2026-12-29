@@ -530,6 +530,44 @@ def check_submission_eligibility(fields, results):
 
 
 # --------------------------------------------------
+# Manual Verification Detection
+# --------------------------------------------------
+
+
+async def requires_manual_verification(page):
+    """
+    Detect whether Greenhouse is requesting
+    additional email or human verification.
+    """
+
+    return await page.evaluate("""
+        () => {
+            const text = document.body.innerText.toLowerCase();
+
+            const verificationPhrases = [
+                "verification code was sent",
+                "security code was sent",
+                "enter the verification code",
+                "enter the security code",
+                "verify your email",
+                "confirm your email address",
+                "confirm you're a human",
+                "complete the recaptcha"
+            ];
+
+            return verificationPhrases.some(
+                phrase => text.includes(phrase)
+            );
+        }
+    """)
+
+
+# --------------------------------------------------
+# Automatic Submission
+# --------------------------------------------------
+
+
+# --------------------------------------------------
 # Automatic Submission
 # --------------------------------------------------
 
@@ -540,6 +578,7 @@ async def submit_application(page, fields, results):
 
     Returns:
         SUBMITTED
+        NEEDS VERIFICATION
         NEEDS ATTENTION
         UNCERTAIN
     """
@@ -549,18 +588,9 @@ async def submit_application(page, fields, results):
         results,
     )
 
-    print("\nSubmission")
-    print("----------")
-
     if not eligible:
-        print("NEEDS ATTENTION: Required fields are incomplete.")
-
-        for field in incomplete_fields:
-            print(f"- {field['label']} " f"({field['id']}): {field['status']}")
-
         return "NEEDS ATTENTION"
 
-    # Locate the Submit Application button.
     submit_button = page.get_by_role(
         "button",
         name=re.compile(
@@ -570,41 +600,33 @@ async def submit_application(page, fields, results):
     )
 
     if await submit_button.count() != 1:
-        print("NEEDS ATTENTION: Submit button not uniquely identified.")
         return "NEEDS ATTENTION"
 
-    # Verify that the button can be clicked.
     try:
         await submit_button.click(
             trial=True,
             timeout=5000,
         )
 
-    except Exception as error:
-        print(
-            f"NEEDS ATTENTION: Submit button unavailable " f"({type(error).__name__})"
-        )
+    except Exception:
         return "NEEDS ATTENTION"
 
     # ----------------------------------------------
-    # Submit Exactly Once
+    # Submit Once
     # ----------------------------------------------
-
-    print("Submitting application...")
 
     try:
         await submit_button.click(
             timeout=10000,
         )
 
-    except Exception as error:
-        # The click may have reached the website before
-        # Playwright reported an error.
-        # Never click again automatically.
-        print(f"Submission click returned: " f"{type(error).__name__}")
+    except Exception:
+        # Submission may have reached the website.
+        # Never retry automatically.
+        pass
 
     # ----------------------------------------------
-    # Verify Submission
+    # Check Result
     # ----------------------------------------------
 
     confirmation = page.get_by_role(
@@ -618,33 +640,22 @@ async def submit_application(page, fields, results):
         ),
     )
 
-    try:
-        await confirmation.first.wait_for(
-            state="visible",
-            timeout=15000,
-        )
+    # Allow time for the website to respond.
+    for attempt in range(15):
+        try:
+            if await confirmation.count() > 0:
+                if await confirmation.first.is_visible():
+                    return "SUBMITTED"
 
-        print("SUBMITTED: Application confirmation detected.")
-        return "SUBMITTED"
+            if await requires_manual_verification(page):
+                return "NEEDS VERIFICATION"
 
-    except PlaywrightTimeoutError:
-        print(
-            "UNCERTAIN: Submission was attempted, " "but no confirmation was detected."
-        )
+        except Exception:
+            return "UNCERTAIN"
 
-        print("Automatic retry disabled.")
+        await asyncio.sleep(1)
 
-        return "UNCERTAIN"
-
-    except Exception as error:
-        print(
-            f"UNCERTAIN: Confirmation could not be checked "
-            f"({type(error).__name__})."
-        )
-
-        print("Automatic retry disabled.")
-
-        return "UNCERTAIN"
+    return "UNCERTAIN"
 
 
 # --------------------------------------------------
@@ -868,5 +879,17 @@ async def process_greenhouse(page: Page, profile: dict):
     print(f"Submission status: {submission_status}")
 
     results["submission_status"] = submission_status
+
+    results["skipped_questions"] = [
+        details["label"] or details["id"]
+        for details in fields
+        if results.get(details["id"]) == "SKIPPED"
+    ]
+
+    results["attention_fields"] = [
+        details["label"] or details["id"]
+        for details in fields
+        if results.get(details["id"]) == "NEEDS ATTENTION"
+    ]
 
     return results
