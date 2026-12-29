@@ -52,12 +52,6 @@ def get_first(data, *keys):
 
 
 def find_standard_answer(label, profile):
-    """
-    Retrieve answers for known standard fields.
-
-    Does not infer missing information.
-    """
-
     personal = get_object(
         profile,
         "personal_information",
@@ -69,17 +63,12 @@ def find_standard_answer(label, profile):
     )
 
     if not academic:
-        academic = get_object(
-            profile,
-            "education",
-        )
+        academic = get_object(profile, "education")
 
     conditions = get_object(
         profile,
         "work_conditions",
     )
-
-    label = normalize(label).rstrip("*: ")
 
     mapping = {
         "legal first name": get_first(
@@ -135,19 +124,12 @@ def find_standard_answer(label, profile):
         "willing to relocate": conditions.get("willing_to_relocate"),
     }
 
-    if label in mapping:
-        return as_text(mapping[label])
+    key = normalize(label).rstrip("*: ")
 
-    return None
+    return as_text(mapping.get(key))
 
 
 def find_rule_answer(question, profile):
-    """
-    Existing case-insensitive AND keyword matching.
-
-    Answer only when exactly one rule matches.
-    """
-
     question = normalize(question)
 
     matches = []
@@ -174,15 +156,6 @@ def find_rule_answer(question, profile):
 
 
 def find_question_answer(question, profile):
-    """
-    Deterministic question answering.
-
-    Future AI integration belongs here.
-
-    The AI should return a reference to stored
-    information, never fabricate an answer.
-    """
-
     answer = find_rule_answer(
         question,
         profile,
@@ -191,7 +164,6 @@ def find_question_answer(question, profile):
     if answer is not None:
         return answer
 
-    # Known factual questions.
     q = normalize(question)
 
     academic = get_object(
@@ -257,5 +229,4 @@ def find_question_answer(question, profile):
             )
         )
 
-    # Unknown questions remain unanswered.
     return None

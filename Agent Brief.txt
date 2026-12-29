@@ -402,23 +402,90 @@ IDE: Visual Studio Code
 Programming Language: Python 3.14
 Version Control: Git and GitHub
 Browser Automation: Playwright with Chromium
+
+Project Files
+main.py
+automation/platform_detector.py
+automation/application_navigation.py
+automation/cover_letter.py
+automation/platforms/greenhouse.py
+automation/platforms/sapsf.py
+automation/platforms/sapsf_answers.py
+automation/platforms/sapsf_fields.py
+automation/platforms/sapsf_sections.py
+automation/platforms/sapsf_documents.py
+automation/platforms/sapsf_diagnose.py
+config/profile_manager.py
+
+Additional resources:
+Centralized JSON profile, resume, cover letter template, and generated PDFs under data/cover_letters.
+
 Current Implementation Status
-Artemis accepts and processes one application URL at a time.
-Platform detection supports Greenhouse, Lever, and Workday.
-Greenhouse automation is functional, including form completion, document uploads, and automatic submission.
-Application questions are answered using case-insensitive, AND-based keyword matching against a centralized JSON profile.
-Cover letters are customized using company and position placeholders, converted to PDF, and uploaded automatically.
-Required fields are verified before submission.
-Submission results are reported as SUBMITTED, NEEDS ATTENTION, or UNCERTAIN.
-Uncertain submissions are never automatically retried.
-Some applications require manual email verification.
+Artemis accepts multiple application URLs and processes them sequentially.
+Platform detection recognizes Greenhouse, Lever, Workday, and SAP SuccessFactors.
+Greenhouse automation supports form completion, document uploads, and submission.
+Application answers use case-insensitive, AND-based keyword matching.
+Cover letters use company and position placeholders and are generated as PDFs.
+
+SAP SuccessFactors Development
+Initial navigation is working:
+- Opens external job postings.
+- Clicks preliminary Apply buttons.
+- Detects SAP SuccessFactors.
+- Logs in using sapsf_account_log_in from the JSON profile.
+- Reaches the application form.
+
+SAP form completion is partially implemented but not reliable.
+The latest functional test verified seven fields, including Preferred First Name.
+Known failures include:
+- Custom dropdown selection.
+- Creating and populating employment records.
+- Geographic mobility fields.
+- Some education fields and dates.
+- Document uploads.
+- Company and position extraction for cover letter generation.
+
+The JSON contains three employment records.
+Existing application values should always be overwritten with verified profile information.
+Unrecognized questions should remain unanswered.
+SAP application submission is disabled.
+
+Diagnostic Findings
+SAP uses custom dropdowns, radio groups, collapsible sections, and repeatable entries.
+Some standard fields can be located through HTML label-for associations.
+The existing diagnostics have not established reliable interaction procedures for every control.
+
+The current sapsf_diagnose.py performs structural inspection.
+The next diagnostic must test actual interactions and verify results using before-and-after observations.
+Results must distinguish PASS, FAIL, and UNKNOWN.
+Do not treat finding an element or successfully clicking it as proof that the intended operation succeeded.
+Do not introduce additional diagnostic files unnecessarily.
+
 Next Development Milestone
+Make sapsf.py reliably populate consistent application information using the existing JSON profile, without AI.
 
-Implement multiple application processing.
+First, update the existing diagnostic to establish the remaining interaction mechanics in one comprehensive run.
+Then correct the SAP automation modules using confirmed findings.
 
-Allow Artemis to accept several application URLs, process them sequentially, handle individual failures without stopping the queue, and generate a consolidated results report.
+Required functionality:
+- Overwrite existing personal and academic information.
+- Populate all employment records.
+- Complete geographic mobility.
+- Handle dropdowns, dates, and repeatable sections.
+- Upload and verify documents.
+- Generate company-specific cover letters.
+- Verify completed fields.
+- Report skipped questions and failures accurately.
+- Never submit SAP applications during development.
 
 Future Considerations
-Investigate automating email verification codes where permitted.
-Implement persistent application tracking and duplicate prevention.
-Expand form automation to Lever and Workday.
+Introduce a local AI agent only after deterministic form completion works.
+AI will match unfamiliar questions to predefined profile information, not invent answers.
+Account creation, password changes, and additional platforms remain future work.
+
+Development Instructions
+Always provide complete, copy-and-paste-ready files.
+Prefer small, reusable modules over large scripts.
+Keep changes limited to the current objective.
+Never claim functionality is verified without supporting test results.
+Assume when "y" is sent in the chat, you are good to proceed.

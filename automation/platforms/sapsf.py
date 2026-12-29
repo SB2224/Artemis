@@ -9,7 +9,7 @@ from automation.platforms.sapsf_answers import (
 
 from automation.platforms.sapsf_fields import (
     fill_field,
-    fill_radio_group,
+    fill_radio,
 )
 
 from automation.platforms.sapsf_sections import (
@@ -22,34 +22,25 @@ from automation.platforms.sapsf_documents import (
     process_documents,
 )
 
-# --------------------------------------------------
-# Helpers
-# --------------------------------------------------
-
 
 async def find_visible(locators):
     for locator in locators:
         try:
-            visible = []
+            matches = []
 
             for index in range(await locator.count()):
                 item = locator.nth(index)
 
                 if await item.is_visible():
-                    visible.append(item)
+                    matches.append(item)
 
-            if len(visible) == 1:
-                return visible[0]
+            if len(matches) == 1:
+                return matches[0]
 
         except Exception:
             continue
 
     return None
-
-
-# --------------------------------------------------
-# Application Form Detection
-# --------------------------------------------------
 
 
 async def application_form_detected(page):
@@ -63,21 +54,12 @@ async def application_form_detected(page):
     ]
 
     try:
-        body = normalize(
-            await page.locator("body").inner_text(
-                timeout=5000,
-            )
-        )
+        body = normalize(await page.locator("body").inner_text(timeout=5000))
 
         return sum(normalize(section) in body for section in sections) >= 2
 
     except Exception:
         return False
-
-
-# --------------------------------------------------
-# Login
-# --------------------------------------------------
 
 
 async def attempt_login(page, profile):
@@ -90,7 +72,6 @@ async def attempt_login(page, profile):
         return "INVALID LOGIN CONFIGURATION"
 
     username = credentials.get("username_or_email")
-
     password = credentials.get("password")
 
     password_field = await find_visible(
@@ -149,9 +130,7 @@ async def attempt_login(page, profile):
         if sign_in is None:
             return "LOGIN FIELDS FILLED - BUTTON NOT FOUND"
 
-        await sign_in.click(
-            timeout=5000,
-        )
+        await sign_in.click(timeout=5000)
 
         await page.wait_for_timeout(3000)
 
@@ -167,99 +146,65 @@ async def attempt_login(page, profile):
         return "LOGIN COMPLETED - SESSION NEEDS VERIFICATION"
 
     except Exception as error:
-        return "LOGIN FAILED - " f"{type(error).__name__}"
+        return f"LOGIN FAILED - {type(error).__name__}"
 
 
-# --------------------------------------------------
-# Job-Specific Questions
-# --------------------------------------------------
-
-
-async def fill_job_questions(
-    page,
-    profile,
-    report,
-):
-    """
-    Fill recognized questions.
-
-    Unknown questions are left unanswered.
-    """
-
+async def fill_job_questions(page, profile, report):
     containers = page.locator(".RCMFormField.rcmFormQuestionElement")
 
-    count = await containers.count()
-
-    for index in range(count):
+    for index in range(await containers.count()):
         container = containers.nth(index)
 
-        try:
-            label = container.locator(".rcmFormQuestionLabel")
+        label = container.locator(".rcmFormQuestionLabel")
 
-            if await label.count() != 1:
-                continue
+        if await label.count() != 1:
+            continue
 
-            question = (await label.inner_text()).strip()
+        question = (await label.inner_text()).strip()
 
-            answer = find_question_answer(
-                question,
-                profile,
+        answer = find_question_answer(
+            question,
+            profile,
+        )
+
+        if answer is None:
+            report["skipped_questions"].append(question)
+            continue
+
+        group = container.locator(".radioGroup")
+
+        if await group.count() == 1:
+            success, reason = await fill_radio(
+                group,
+                answer,
             )
 
-            if answer is None:
-                report["skipped_questions"].append(question)
-                continue
+        else:
+            fields = container.locator("textarea, input, select")
 
-            radio_group = container.locator(".radioGroup")
+            if await fields.count() != 1:
+                success = False
+                reason = "Control not uniquely identified"
 
-            if await radio_group.count() == 1:
-                success = await fill_radio_group(
-                    radio_group,
+            else:
+                success, reason = await fill_field(
+                    page,
+                    fields.first,
                     answer,
                 )
 
-            else:
-                fields = container.locator(
-                    "textarea, input, select, " '[role="combobox"]'
-                )
+        if success:
+            report["filled_fields"].append(question)
 
-                if await fields.count() != 1:
-                    success = False
-
-                else:
-                    success = await fill_field(
-                        page,
-                        fields.first,
-                        answer,
-                    )
-
-            if success:
-                report["filled_fields"].append(question)
-
-            else:
-                report["attention_fields"].append(question)
-
-        except Exception:
-            report["attention_fields"].append(
-                f"Question {index + 1}: Processing failed"
-            )
-
-
-# --------------------------------------------------
-# Main SAP SuccessFactors Automation
-# --------------------------------------------------
+        else:
+            report["attention_fields"].append(f"{question}: {reason}")
 
 
 async def process_sapsf(page: Page, profile: dict):
     """
-    Phase 3:
-        Log in.
-        Fill supported fields.
-        Upload documents.
-        Answer recognized questions.
-        Report results.
+    SAP SuccessFactors form completion.
 
-    NEVER SUBMITS THE APPLICATION.
+    Never submits an application.
     """
 
     print("\nSAP SuccessFactors module activated.")
@@ -271,10 +216,6 @@ async def process_sapsf(page: Page, profile: dict):
         "filled_fields": [],
         "form_detected": False,
     }
-
-    # ----------------------------------------------
-    # Login
-    # ----------------------------------------------
 
     form_detected = await application_form_detected(page)
 
@@ -294,12 +235,7 @@ async def process_sapsf(page: Page, profile: dict):
 
     if not form_detected:
         report["attention_fields"].append("Application form not detected")
-
         return report
-
-    # ----------------------------------------------
-    # Standard Fields
-    # ----------------------------------------------
 
     print("\nCompleting standard fields...")
 
@@ -309,10 +245,6 @@ async def process_sapsf(page: Page, profile: dict):
         report,
     )
 
-    # ----------------------------------------------
-    # Employment History
-    # ----------------------------------------------
-
     print("Completing employment history...")
 
     await fill_employment_history(
@@ -320,10 +252,6 @@ async def process_sapsf(page: Page, profile: dict):
         profile,
         report,
     )
-
-    # ----------------------------------------------
-    # Geographic Mobility
-    # ----------------------------------------------
 
     print("Completing geographic mobility...")
 
@@ -333,10 +261,6 @@ async def process_sapsf(page: Page, profile: dict):
         report,
     )
 
-    # ----------------------------------------------
-    # Job-Specific Questions
-    # ----------------------------------------------
-
     print("Completing recognized questions...")
 
     await fill_job_questions(
@@ -345,31 +269,20 @@ async def process_sapsf(page: Page, profile: dict):
         report,
     )
 
-    # ----------------------------------------------
-    # Documents
-    # ----------------------------------------------
-
     print("Processing documents...")
 
-    # Company and position detection will be
-    # improved separately when reliable metadata
-    # is available.
     await process_documents(
         page,
         profile,
         report,
     )
 
-    # ----------------------------------------------
-    # Final Report
-    # ----------------------------------------------
-
     print("\nSAP SUCCESSFACTORS COMPLETION REPORT")
     print("-----------------------------------")
 
-    print(f"Fields verified: " f"{len(report['filled_fields'])}")
+    print(f"Fields verified: {len(report['filled_fields'])}")
 
-    print(f"Questions skipped: " f"{len(report['skipped_questions'])}")
+    print(f"Questions skipped: {len(report['skipped_questions'])}")
 
     print(f"Fields needing attention: " f"{len(report['attention_fields'])}")
 
