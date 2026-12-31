@@ -1,525 +1,436 @@
-Project Brief: Automated Job Application Assistant
-1. Project Objective
+PROJECT BRIEF: ARTEMIS
+Version: 13
 
-Develop a free, locally running job application automation program that minimizes the user's involvement in submitting job applications.
+1. PROJECT OBJECTIVE
 
-The user will manually identify relevant job opportunities and provide a list of application URLs. The program will independently process these URLs, recognize supported application platforms, complete application forms, upload documents, submit applications, and track results.
+Artemis is a free, locally running, AI-assisted job
+application automation program.
 
-The ultimate goal is for the user to provide a list of links, click Start, and leave the program running without supervision.
+The user manually provides job application URLs.
+Artemis processes them sequentially, navigates websites,
+handles authentication, completes application forms,
+uploads documents, and reports results.
 
-The program should only require user intervention when it encounters an issue it cannot resolve.
+Primary objectives:
+- Minimize manual intervention.
+- Maximize compatibility across application websites.
+- Prioritize accuracy and reliability.
+- Preserve previously working functionality.
+- Develop usable features incrementally.
+- Require no paid APIs, subscriptions, or hosting.
 
-Two primary development priorities:
+Ultimate goal:
+The user provides application URLs, starts Artemis,
+and reviews the results after processing.
 
-Minimize manual user involvement.
-Deliver usable functionality as quickly as possible.
-2. Intended Workflow
-Step 1: User Provides Job Links
+Artemis must never invent personal information or
+perform unauthorized actions.
 
-The user manually searches for jobs through websites such as:
 
-Indeed
-Workopolis
-Jobs.ca
-Individual company career pages
+2. CORE ARCHITECTURE
 
-The user provides a list of URLs, preferably linking directly to employer application pages.
+Artemis uses a unified, AI-assisted decision tree.
 
-Job discovery and scraping are not required. The user is comfortable performing this part manually.
+Platform-specific routing is no longer the intended
+architecture.
 
-Step 2: Process Application Queue
+The program must continuously evaluate its current
+environment and determine the next appropriate action.
 
-The program processes the provided URLs sequentially.
+CORE LOOP:
 
-For each URL:
+1. Inspect the current webpage.
+2. Identify the current state.
+3. Determine available actions.
+4. Select the appropriate action.
+5. Execute using Playwright.
+6. Evaluate the result.
+7. Repeat until completion or intervention is required.
 
-Navigate to the application page.
-Identify the underlying application platform.
-Determine whether an automation module exists for that platform.
-If supported, proceed with the application.
-If unsupported, record the URL and reason, then continue to the next application.
+Do not assume that websites follow identical layouts,
+field structures, authentication methods, or sequences.
 
-An unsupported application must never stop the entire queue.
+The program must respond to the actual webpage state,
+not a predetermined sequence of operations.
 
-Step 3: Complete Application
+AI provides decisions.
+Playwright executes browser interactions.
+Python coordinates execution, data retrieval, validation,
+error handling, and reporting.
 
-For supported platforms, the program should automatically:
+The AI must return structured, machine-readable responses.
 
-Fill in personal information.
-Complete education and employment history fields.
-Upload the user's resume.
-Customize a user-provided cover letter for the specific company and position.
-Upload the customized cover letter when required.
-Answer application questions using previously stored information.
-Navigate multi-page application forms.
-Validate required fields before submission.
+Never depend on conversational AI output.
 
-The program must never fabricate qualifications, employment history, education, certifications, or other personal information.
 
-If an answer is unavailable or uncertain, the application should be flagged for user intervention.
+3. APPLICATION DECISION TREE
 
-Step 4: Submit Application
+Artemis begins by opening the supplied URL.
 
-When all required information has been provided and automated submission is permitted:
+At each iteration:
 
-Submit the application.
-Check for confirmation of successful submission.
-Record the application result.
-Continue to the next URL.
+IF an application form is available:
+    Process available application fields.
 
-If submission cannot be confirmed, record the application as Uncertain, rather than automatically retrying and potentially submitting duplicates.
+ELSE IF application navigation controls exist:
+    Identify the appropriate navigation control.
+    Execute the action.
+    Reevaluate the webpage.
 
-Step 5: Generate Final Report
+ELSE IF authentication is required:
+    Determine whether login or registration is needed.
 
-After processing all URLs, generate a report containing:
+    IF existing credentials are available:
+        Attempt login.
 
-Successfully Applied
+    ELSE IF account creation is available:
+        Create an account using verified information.
 
-Company
-Position
-Application URL
-Submission date/time
-Confirmation status
+    IF email verification is required:
+        Retrieve the corresponding verification email.
+        Complete verification.
+        Reevaluate the webpage.
 
-Needs Attention
+ELSE IF LinkedIn authentication is required:
+    Mark for future implementation.
 
-Company
-Position
-Application URL
-Reason for failure
-Required user action
+ELSE:
+    Record the issue.
+    Flag the application for intervention.
 
-Uncertain
+After every significant action, reevaluate the page.
 
-Applications where submission may have occurred but could not be verified.
+Do not assume that an action succeeded because
+Playwright completed a click.
 
-Skipped
+Avoid repeating actions that do not advance the process.
 
-Duplicate applications.
-Unsupported platforms.
-Applications where automation is not permitted.
+Use bounded attempts to prevent infinite loops.
 
-The user will review unsuccessful applications, update automation modules or stored information as necessary, and retry them.
 
-3. Technical Architecture
-Recommended Technology Stack
-Component	Technology
-Primary programming language	Python
-Browser automation	Playwright
-Application tracking	SQLite
-Personal information storage	JSON
-Document storage	Local files
-User interface	Minimal local interface
-Asynchronous execution	Python asyncio
-Version control	Git
+4. AI RESPONSIBILITIES
 
-The architecture should prioritize simplicity, reliability, and extensibility.
+Artemis uses locally hosted AI through Ollama.
 
-Avoid introducing unnecessary frameworks or dependencies.
+Current model:
+Qwen3:4b-instruct
 
-Modular Application Platform Support
+The same model may support multiple specialized
+decision-making functions.
 
-Different employers frequently use common applicant tracking systems.
+AI responsibilities include:
 
-The program should maintain separate automation modules for supported platforms.
+NAVIGATION:
+- Interpret available webpage controls.
+- Identify appropriate navigation actions.
+- Handle unfamiliar application layouts.
+- Recommend actions using actual webpage evidence.
 
-Examples include:
+AUTHENTICATION:
+- Identify login and registration controls.
+- Identify relevant authentication fields.
+- Determine when email verification is required.
 
-Greenhouse
-Workday
-Lever
-Other platforms added later
+FORM PROCESSING:
+- Identify available form fields.
+- Determine field meanings.
+- Identify required and optional fields.
+- Match questions to verified profile information.
+- Identify appropriate dropdown options.
+- Recognize newly appearing fields.
 
-Each module should contain the logic required to navigate and complete applications on that platform.
+AI OUTPUT REQUIREMENTS:
+- Structured JSON.
+- Minimal output.
+- No explanations or reasoning traces.
+- No invented selectors, controls, or personal information.
+- Return null when a reliable decision is unavailable.
+- Reference actual controls identified on the webpage.
 
-The main program should identify the appropriate module automatically.
+All AI decisions must be validated before execution.
 
-Important: The program is not expected to learn unfamiliar platforms independently.
+The AI must never directly control the browser.
 
-The user will manually develop or update automation modules when new application formats are encountered.
 
-Once a platform is supported, its module should be reusable across different employers using that platform, subject to employer-specific differences.
+5. APPLICATION FORM COMPLETION
 
-Centralized User Profile
+Artemis must attempt every field that can be completed
+accurately, including optional fields.
 
-Maintain one structured source of personal information containing:
+FIELD DECISION RULES:
 
-Contact information
-Education
-Employment history
-Technical skills
-Resume location
-Cover letter template
-Frequently requested application answers
-User preferences
+Required + verified answer:
+    Fill the field.
 
-All automation modules should retrieve information from this centralized profile.
+Optional + verified answer:
+    Fill the field.
 
-Changes to personal information should not require modifications to individual automation modules.
+Required + unavailable answer:
+    Record for manual attention.
 
-Sensitive information and credentials must be stored securely.
+Optional + unavailable answer:
+    Leave blank.
 
-Cover Letter Customization
+Existing value differs from verified profile:
+    Replace the existing value.
 
-The user will provide a base cover letter.
+Unsupported field interaction:
+    Record the issue.
 
-The program should support modifying this letter for individual applications.
+New field appears:
+    Reevaluate and process it.
 
-Customization may include:
+Never fabricate:
+- Qualifications
+- Employment history
+- Education
+- Certifications
+- Skills
+- Personal information
+- Application answers
 
-Company name
-Position title
-Relevant technical skills
-Relevant professional experience
-Job-specific wording
+Information must originate from the centralized profile,
+verified documents, or explicitly supplied answers.
 
-The program must preserve the user's actual experience and must not invent accomplishments.
+AI may interpret questions and identify relevant stored
+information, but must not invent unsupported facts.
 
-Initially, deterministic templates and placeholders are acceptable.
+Form processing should support:
+- Textboxes
+- Dropdowns
+- Radio buttons
+- Checkboxes
+- Date fields
+- File uploads
+- Repeating sections
+- Multi-page applications
+- Job-specific questions
 
-More sophisticated customization may be added later using a locally hosted AI model, provided it remains free.
+Preserve existing working form-completion logic while
+gradually replacing platform-dependent assumptions.
 
-4. Error Handling and Recovery
 
-The program must be designed for unattended execution.
+6. AUTHENTICATION AND ACCOUNT CREATION
 
-An error affecting one application must not interrupt processing of other applications.
+Authentication is part of the central decision tree.
 
-Potential issues include:
+Artemis must distinguish between:
+- Existing account login
+- New account registration
+- Email verification
+- Direct application access
+- Unsupported authentication methods
 
-Unsupported application platforms.
-Missing personal information.
-Unrecognized application questions.
-Required authentication.
-CAPTCHA or human verification.
-Failed document uploads.
-Website errors.
-Submission failures.
-Uncertain submission results.
+Use existing credentials only when appropriate for
+the corresponding account or website.
 
-When an issue occurs:
+Account registration must use verified profile information.
 
-Record the application URL.
-Record the reason for failure.
-Preserve relevant progress where possible.
-Mark the application as requiring attention.
-Continue processing the remaining queue.
+Do not invent credentials or account information.
 
-The program must not bypass CAPTCHA, authentication, access controls, or website restrictions.
+After login or registration:
+    Reevaluate the current webpage.
 
-5. Application Tracking
+Do not assume authentication automatically leads
+to the application form.
 
-Use a local SQLite database to maintain application history.
+LinkedIn authentication is deferred.
 
-The program should:
 
-Record completed applications.
-Track unsuccessful attempts.
-Prevent duplicate submissions.
-Track applications requiring attention.
-Preserve application timestamps.
-Allow unsuccessful applications to be retried.
+7. OUTLOOK EMAIL VERIFICATION
 
-Applications should be identifiable by company, position, and relevant application identifiers rather than URL alone.
+Artemis uses Microsoft Graph to retrieve verification
+emails when account registration requires them.
 
-6. User Interface
+Authentication:
+- Microsoft Graph
+- Delegated Mail.Read permission
+- MSAL
+- Encrypted local authentication cache
+- Windows DPAPI through msal-extensions
 
-The initial interface should be minimal.
+Email monitoring requirements:
+- Activate only when verification is required.
+- Search emails received within the last 5 minutes.
+- Poll every 10 seconds.
+- Stop after a maximum of 180 seconds.
+- Stop immediately when the relevant email is found.
+- Match emails using available sender/subject context.
+- Do not access unrelated emails unnecessarily.
+- Do not send, modify, or delete emails.
 
-Required functionality:
+The authentication cache may persist between runs
+during development.
 
-Input multiple application URLs.
-Start processing.
-View processing status.
-Review completed applications.
-Review applications requiring attention.
-Retry failed applications.
+Authentication persistence does not authorize continuous
+mailbox monitoring.
 
-A sophisticated graphical interface is not required for the first version.
+Planned:
+- Extract verification codes or links.
+- Complete verification automatically.
+- Return control to the application decision tree.
 
-A command-line interface or simple local interface is acceptable.
+Never assume an email is relevant solely because
+it was received recently.
 
-The primary objective is functional automation, not visual polish.
 
-7. Development Guardrails
-Guardrail 1: Completely Free
+8. DOCUMENT MANAGEMENT
 
-The project must not require any paid services, subscriptions, API credits, or hosting.
+Artemis maintains centralized document resources.
 
-Prioritize free, open-source, locally executable technologies.
+Supported document types include:
+- Resume
+- Cover letter
+- Transcript
+- Other verified application documents
 
-Avoid paid AI APIs.
+Existing functionality includes document uploads
+and customized PDF cover letter generation.
 
-If AI functionality becomes necessary, investigate locally hosted models.
+Document handling must:
+- Identify the requested document type.
+- Select the appropriate local file.
+- Replace existing documents when necessary.
+- Avoid uploading documents into incorrect fields.
+- Verify successful uploads when possible.
+- Record unsuccessful operations.
 
-Guardrail 2: Maximum Autonomy
+Cover letters must reflect verified experience.
 
-The program should require as little user interaction as possible.
+Never fabricate accomplishments or qualifications.
 
-The user should not need to supervise individual applications.
 
-The ideal workflow is:
+9. ERROR HANDLING AND SAFETY
 
-Provide URLs → Start program → Leave it running → Review results.
+An error affecting one application must not stop
+the entire application queue.
 
-The program should only request intervention when it cannot safely or reliably proceed.
+When an error occurs:
+1. Identify the failed action.
+2. Record the reason.
+3. Preserve available progress.
+4. Determine whether safe recovery is possible.
+5. Continue or flag for intervention.
+6. Proceed to the next application when necessary.
 
-Guardrail 3: Immediate Usability
+Do not:
+- Bypass CAPTCHA or security restrictions.
+- Circumvent authentication.
+- Invent missing information.
+- Accept cookies automatically.
+- Execute unverified destructive actions.
+- Repeatedly attempt uncertain submissions.
 
-Prioritize delivering a functional minimum viable product over developing a sophisticated architecture.
+Application submission remains disabled during
+current development.
 
-Do not spend excessive time implementing optional features before basic application automation works.
+Future submission functionality must require
+explicitly established safeguards.
 
-The first version should support at least one application platform and process multiple URLs.
+If submission status cannot be confirmed,
+record the result as UNCERTAIN.
 
-Guardrail 4: Manual Platform Development
+Never blindly retry a possible submission.
 
-Do not build an AI agent responsible for discovering how unfamiliar application websites work.
 
-Instead:
+10. CURRENT PROJECT STATUS
 
-Use predefined automation modules.
-Identify supported platforms.
-Skip unsupported platforms.
-Allow the user to manually extend functionality.
+PROJECT:
+Artemis
 
-The system should become more capable as additional modules are developed.
-
-Guardrail 5: No Automated Job Discovery Required
-
-The user will manually locate relevant job opportunities.
-
-Do not prioritize job scraping, automated searching, or job recommendation functionality.
-
-Guardrail 6: Accurate Information
-
-Never invent personal information or qualifications.
-
-Use only verified information from the user's profile, resume, cover letter, and explicitly provided answers.
-
-Unknown questions must be flagged rather than guessed.
-
-Guardrail 7: Website Compliance
-
-Respect application websites' terms and technical restrictions.
-
-Do not implement CAPTCHA bypasses, security circumvention, or unauthorized automated access.
-
-Automated submission should only occur where permitted.
-
-Guardrail 8: Background Execution
-
-The program should eventually operate without requiring continuous user supervision.
-
-Initially, a visible browser is acceptable for development and troubleshooting.
-
-The architecture should allow future background execution.
-
-Guardrail 9: Incremental Development
-
-Build and test functionality incrementally.
-
-Avoid unnecessary complexity.
-
-New platform modules should integrate without requiring significant changes to existing functionality.
-
-8. Development Priorities
-Phase 1: Functional Prototype
-
-Develop:
-
-Basic Python project.
-Playwright browser automation.
-Centralized personal profile.
-Support for one application platform.
-Automatic form completion.
-Resume upload.
-Submission handling and verification.
-
-Deliverable: A working application assistant capable of completing supported applications.
-
-Phase 2: Multiple Applications
-
-Implement:
-
-Multiple URL input.
-Sequential processing.
-Platform recognition.
-Error handling.
-Application tracking.
-Final results report.
-
-Deliverable: A program capable of processing an application queue without continuous supervision.
-
-Phase 3: Additional Platforms
-
-Implement:
-
-Additional application platform modules.
-Reusable form-completion functions.
-Improved support for custom questions.
-Better recovery from failed applications.
-
-Deliverable: Expanded compatibility with employer application websites.
-
-Phase 4: Advanced Automation
-
-Potential improvements:
-
-Background execution.
-Local AI-assisted cover letter customization.
-Notifications when intervention is required.
-Automatic retries for safely recoverable failures.
-Improved application history and reporting.
-
-These features are secondary to delivering a functional initial version.
-
-9. Definition of Success
-
-The project will be considered successful when the user can:
-
-Provide multiple job application URLs.
-Start the program with minimal interaction.
-Leave the program running independently.
-Have supported applications completed and submitted automatically where permitted.
-Receive a report identifying successful, unsuccessful, skipped, and uncertain applications.
-Update the program to support additional application platforms.
-Reuse existing platform modules for future applications.
-Accomplish all of this without paying for software, APIs, or hosting.
-Ultimate Project Goal
-
-Build a reliable, modular, free job application automation assistant that handles the repetitive application process independently, while allowing the user to focus on finding suitable opportunities and resolving exceptional cases.
-
-Development guidance: Start with the smallest working implementation. Prioritize application completion, reliable submission verification, and error recovery. Build toward greater autonomy without sacrificing accuracy or maintainability.
-
-10. Current Project Status
-
-Project Name: Artemis
-
-Environment:
+ENVIRONMENT:
 Windows, VS Code, Python 3.14, Git/GitHub,
-Playwright with Chromium.
+Playwright/Chromium, Ollama 0.40.26,
+Qwen3:4b-instruct.
 
-Current Files:
+CURRENT ARCHITECTURE:
+Transitioning from platform-specific automation
+to a unified AI-assisted decision tree.
+
+CURRENT FILES:
 - main.py
-- automation/platform_detector.py
 - automation/application_navigation.py
+- automation/navigation_agent.py
+- automation/application_login.py
+- automation/email_verification.py
+- automation/application.py
+- automation/application_answers.py
+- automation/application_documents.py
 - automation/cover_letter.py
-- automation/platforms/greenhouse.py
-- automation/platforms/sapsf.py
-- automation/platforms/sapsf_answers.py
-- automation/platforms/sapsf_documents.py
 - config/profile_manager.py
 
-Additional Resources:
+PRIVATE RESOURCES:
 - Centralized JSON profile
-- Resume
-- Cover letter template
-- Transcript
+- config/graph_config.json
+- Resume, transcript, cover letter template
 - Generated PDF cover letters
+- Encrypted Microsoft authentication cache
 
-Note: This inventory includes all currently known
-project files. Other files have not been verified.
+LEGACY FILES:
+- automation/platform_detector.py
+- automation/platforms/greenhouse.py
 
-Current Functionality:
+Legacy files are excluded from the intended
+platform-independent execution workflow.
 
-General:
-- Accepts multiple application URLs.
-- Processes applications sequentially.
-- Detects Greenhouse, Lever, Workday, and SAP SuccessFactors.
-- Skips unsupported platforms.
-- Generates customized PDF cover letters.
-- Uses case-insensitive AND-based keyword matching.
-- Produces application reports.
-- Keeps application tabs open for manual intervention.
+WORKING / TESTED:
+- Multiple URL input and sequential processing.
+- AI-assisted multi-step application navigation.
+- Cookie rejection.
+- Structured AI navigation decisions.
+- Navigation to SAP SuccessFactors login.
+- Microsoft Graph authentication.
+- Outlook retrieval with five-minute lookback.
+- Encrypted authentication persistence.
 
-Greenhouse:
-- Previously implemented form completion and submission.
-- Existing implementation has been set aside.
-- Do not modify Greenhouse while developing SAP.
-
-SAP SuccessFactors:
-
-WORKING:
-- Application navigation and login.
-- Application form detection.
-- Resume uploads.
-- Cover letter uploads.
-- Transcript uploads.
-- Personal information text fields.
-- School name.
-- Employment record deletion.
-- Creation of all three employment records.
-- Employment company names and job titles.
-- All six employment date fields, using direct text entry.
-- Identification and processing of job-specific questions.
-- Skipping questions without verified answers.
+PREVIOUSLY WORKING:
+- Personal information entry.
+- Resume, cover letter, transcript uploads.
+- Employment record replacement.
+- Employment dates via direct text entry.
+- School information.
+- Job-specific question identification.
 - Application reporting.
-- SAP submission remains disabled.
 
 NOT WORKING / NOT VERIFIED:
-- Formal Education From Date and End Date.
-- Reliable dropdown verification for Country,
-  Major, Degree, and Willing to Relocate.
-- Some dropdown selections may succeed visually
-  despite being reported as failures.
-- Automatic answers for many job-specific questions.
-- Company and position extraction.
-- Reliability across different employers using SAP.
-- Complete application readiness assessment.
-
-IMPORTANT DISCOVERY:
-
-SAP calendar fields are ordinary editable textboxes.
-
-Calendar icons, popup navigation, and date-picker
-automation are unnecessary.
-
-Dates can be entered directly in DD/MM/YYYY format.
-
-The Formal Education date problem was traced to
-ambiguous field identification.
-
-Playwright identified four "From Date" textboxes:
-three employment fields and one education field.
-
-The error output explicitly identified the correct
-education locator:
-
-page.get_by_role("group", name="Formal Education")
-
-The latest implementation scopes education dates
-to this group, but successful execution has NOT
-yet been confirmed.
-
-Education JSON:
-- start_date: 2023-09-04
-- end_date_internship: 2028-04-28
-- end_date_other: 2027-04-30
-
-For internship applications, use end_date_internship.
+- Reliable generalized login.
+- Account registration.
+- Automatic email verification.
+- Central decision-tree orchestration.
+- Generalized form completion.
+- Education date reliability.
+- Dropdown reliability.
+- End-to-end application completion.
+- LinkedIn authentication.
 
 NEXT MILESTONE:
+Implement the central decision-making loop.
 
-Begin integrating AI into the question answering process.
+The loop must coordinate:
+- Application navigation
+- Authentication
+- Account creation
+- Email verification
+- Form processing
 
-The AI will have the following responsibilites (these can be split into several agents if needed):
-- Find question field inputs on the screen if automated program is incapable (so the automation does not have to rely on consistent formatting)
-- Match questions to answers from JSON profile (so the automation does not have to rely on direct matches)
-- If a question is required and no explicit answers exist in the JSON profile, infer a response using the JSON profile and Resume (only for yes/no or dropdown questions, will not generate answers for free-form/short answers)
+Reuse existing modules and preserve working behavior.
 
-After this milestone, address dropdown reliability
-and compatibility across different SAP employers.
+After each action, reassess the webpage and select
+the next appropriate action.
 
-Development Requirements:
-- ALWAYS provide complete, copy-paste-ready files.
-- Never provide partial code replacements.
+Development must prioritize a complete, testable
+implementation over speculative improvements.
+
+DEVELOPMENT REQUIREMENTS:
+- Provide complete, copy-paste-ready files.
+- No partial replacements unless explicitly requested.
 - No downloads required.
-- Use actual HTML, Codegen, and error evidence.
-- Do not guess selectors or profile structures.
-- Preserve previously working functionality.
-- Avoid unnecessary diagnostics and refactoring.
+- Use supplied code, HTML, Codegen, and error evidence.
+- Never guess selectors or profile structures.
+- Preserve working functionality.
+- Avoid unrelated refactoring.
+- Distinguish tested behavior from assumptions.
 - Never claim success without test evidence.
-- Never automatically submit SAP applications.
+- Never automatically submit applications.
 - "y" means proceed.
-- End coding responses by telling the user to test.
+- End coding responses by instructing the user to test.
