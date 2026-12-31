@@ -3,12 +3,12 @@ from datetime import date, datetime
 
 from playwright.async_api import Page, expect
 
-from automation.platforms.sapsf_answers import (
+from automation.platforms.application_answers import (
     find_standard_answer,
     find_question_answer,
 )
 
-from automation.platforms.sapsf_documents import (
+from automation.platforms.application_documents import (
     process_documents,
 )
 
